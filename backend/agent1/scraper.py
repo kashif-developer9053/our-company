@@ -152,6 +152,26 @@ _FEED_TIMEOUT_MS = 50_000
 # test_timeouts_nest.py rather than by another empty hunt.
 _SCROLL_DEADLINE_S = 90
 
+# How long one business's own Maps page is given, and how many of them a single
+# scrape will open.
+#
+# Until 2026-11-19 the scraper opened EVERY result's detail panel to read the
+# phone and website from it. That is where the 1,000-lead Tijuana list came
+# from, and why almost every row in it carries a dialable number. It was
+# replaced by reading the results list alone, which is far faster but thinner:
+# recent hunts reject businesses with "no verified contact" that October would
+# have reached.
+#
+# Opening all 20 is not affordable here - a scrape already takes ~254s on the
+# production server, and 20 detail visits would add minutes to that. So the
+# detail page is opened only for the leads that actually need it: the ones
+# whose card showed no phone and no website. Most cards show at least one, so
+# this costs a handful of visits rather than twenty, and it recovers exactly
+# the leads that would otherwise be discarded for having no contact.
+_DETAIL_TIMEOUT_MS = 30_000
+_DETAIL_BUDGET_S = 60
+_MAX_DETAIL_VISITS = 8
+
 
 async def _pause(a: float = 1.0, b: float = 4.0) -> None:
     await asyncio.sleep(random.uniform(a, b))
@@ -333,6 +353,7 @@ async def scrape_google_maps(query: str, max_results: int = 20,
                 if total:
                     log.info("Maps layout has no role=article cards; "
                              "fell back to place-link parents (%d).", total)
+            needs_detail: list[tuple[dict, str]] = []
             for i in range(total):
                 if len(leads) >= max_results:
                     break
@@ -353,11 +374,28 @@ async def scrape_google_maps(query: str, max_results: int = 20,
                     out = card.locator("a[href^='http']:not([href*='google.'])")
                     if await out.count():
                         website = (await out.first.get_attribute("href")) or ""
-                    leads.append(_build_lead(
-                        name, card_text, _phone_from_card(card_text), website,
-                        country=country))
+                    phone = _phone_from_card(card_text)
+                    lead = _build_lead(name, card_text, phone, website,
+                                       country=country)
+                    # Remember where this business lives so the enrichment
+                    # pass below can open its page if the card gave us no way
+                    # to contact it.
+                    if not phone and not website:
+                        href = (await link.first.get_attribute("href")) or ""
+                        if href:
+                            needs_detail.append((lead, href))
+                    leads.append(lead)
                 except Exception as exc:  # noqa: BLE001 - one bad card is survivable
                     log.warning("Skipping card %d: %s", i, exc)
+
+            # Businesses whose card showed neither a phone nor a website
+            # are the ones the harvester throws away as "no verified
+            # contact". Their own Maps page usually has both. Opening it is
+            # what October did for every result; here it is done only for
+            # these, under a budget, so a slow server cannot turn a working
+            # scrape into a timeout.
+            if needs_detail:
+                await _fill_missing_contacts(page, needs_detail, country)
 
             # Stop intercepting before the context goes away. Requests still
             # in flight when the browser closes otherwise fire the handler
@@ -382,6 +420,73 @@ async def scrape_google_maps(query: str, max_results: int = 20,
                 await browser.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+
+async def _fill_missing_contacts(page, pending: list[tuple[dict, str]],
+                                 country: str) -> None:
+    """Open each contactless business's own page and read its phone/website.
+
+    Never raises and never fails the scrape: a lead that cannot be enriched
+    is returned exactly as the card described it, which is what the caller
+    would have had anyway. Bounded twice - by a wall-clock budget and by a
+    visit count - because this runs inside the harvester's per-source ceiling
+    and a scrape cancelled here would lose every lead it is holding.
+    """
+    started = time.monotonic()
+    filled = 0
+    for lead, href in pending[:_MAX_DETAIL_VISITS]:
+        if time.monotonic() - started > _DETAIL_BUDGET_S:
+            log.info("Detail lookups: stopping after %d of %d (%.0fs spent).",
+                     filled, len(pending), time.monotonic() - started)
+            break
+        try:
+            await page.goto(href, wait_until="domcontentloaded",
+                            timeout=_DETAIL_TIMEOUT_MS)
+            await _pause(0.4, 1.1)
+            phone = await _extract_phone(page)
+            website = await _extract_website(page)
+            if phone:
+                lead["phone"] = normalise_phone(phone, country)
+            if website:
+                lead["website"] = website
+            if phone or website:
+                filled += 1
+        except Exception as exc:  # noqa: BLE001 - one bad place is survivable
+            log.warning("Detail lookup failed for '%s': %s",
+                        (lead.get("business_name") or "?")[:40], exc)
+    if filled:
+        log.info("Detail lookups recovered contact for %d of %d businesses.",
+                 filled, len(pending))
+
+
+async def _extract_phone(page) -> str:
+    """The phone button on a Maps place panel carries the number in its label."""
+    try:
+        btn = page.locator("button[data-item-id^='phone']")
+        if await btn.count():
+            label = (await btn.first.get_attribute("aria-label")) or ""
+            # "(206) 608-2614" must keep its bracket: an October version of
+            # this pattern started at a DIGIT, so it returned "206) 608-2614"
+            # - a number that cannot be dialled and that normalise_phone
+            # cannot regroup.
+            m = re.search(r"(\+?\(?\d[\d\s().-]{6,}\d)", label)
+            if m:
+                return m.group(1).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+async def _extract_website(page) -> str:
+    """The 'authority' link is the business's own site, not a Google one."""
+    try:
+        a = page.locator("a[data-item-id='authority']")
+        if await a.count():
+            return (await a.first.get_attribute("href")) or ""
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 # Phone numbers as Google prints them on a result card, e.g.

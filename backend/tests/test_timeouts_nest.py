@@ -201,6 +201,10 @@ class RoundBudgetSanityTests(unittest.TestCase):
         self.assertLess(
             H._ROUND_TIMEOUT, 600,
             "a round that may run ten minutes makes a hunt one long silence")
+        # And the hunt must still fit enough rounds to be worth starting.
+        self.assertGreaterEqual(
+            H._DEFAULT_TIME_BUDGET // H._ROUND_TIMEOUT, 5,
+            "at this round length an hour-long hunt gets too few rounds")
 
     def test_a_hunt_fits_enough_rounds_to_find_anything(self):
         """Patience has a price, and this is where it is paid.
@@ -237,8 +241,14 @@ class RoundBudgetSanityTests(unittest.TestCase):
         that stops consecutive all-source timeouts is what keeps a genuinely
         unreachable market from eating the budget.
         """
+        # The bound was 900s when a round was 300s. A round is now 490s,
+        # because a measured scrape takes 254s and the detail lookups that
+        # recover a lead's phone take up to 60s more. Two dead rounds is the
+        # most a hunt should spend before admitting nothing is answering, and
+        # at a quarter of the hour-long budget that is still a small bet.
         self.assertLessEqual(
-            H._TIMEOUT_ROUNDS_LIMIT * H._ROUND_TIMEOUT, 900,
+            H._TIMEOUT_ROUNDS_LIMIT * H._ROUND_TIMEOUT,
+            H._DEFAULT_TIME_BUDGET // 3,
             f"{H._TIMEOUT_ROUNDS_LIMIT} rounds at {H._ROUND_TIMEOUT}s each "
             f"is too long to wait before admitting nothing is answering")
 

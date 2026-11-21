@@ -306,7 +306,21 @@ _PER_ROUND = 20
 # the distance's: the scraper's own stages now sum to 250s in the worst case,
 # and a Lahore scrape runs them too. A home ceiling below that would cancel
 # a working Pakistani scrape - the market this business actually sells in.
-_SOURCE_TIMEOUT = 300  # seconds for one source in one round
+# Raised from 300s on 2026-11-21. Measured on the production server the same
+# day, the same query in both markets:
+#
+#     Lahore, Pakistan      260s  20 leads
+#     Mississauga, Canada   254s  20 leads
+#
+# A 300s ceiling over a 254s scrape is 18% headroom, and the hunt log shows
+# what that buys: "Maps took too long" at 307s and 340s on consecutive
+# rounds, each one discarding a scrape that was nearly done. Until 2026-11-13
+# there was no per-source timeout at all, which is when the 1,000-lead
+# Tijuana list was collected - slow scrapes simply finished.
+#
+# The detail-lookup pass (see _DETAIL_BUDGET_S in scraper.py) adds up to 60s
+# on top, so the ceiling has to cover scrape + enrichment with margin.
+_SOURCE_TIMEOUT = 400  # seconds for one source in one round
 
 # ...but 75s is measured from HERE. On 2026-11-18 a Memphis search timed out
 # at 75s while a Lahore search returned five leads in 39s from the same
@@ -324,7 +338,7 @@ _SOURCE_TIMEOUT = 300  # seconds for one source in one round
 # this is the number that governs in practice. 300s is roughly 2.4x the
 # observed worst case, which is the right shape for a limit whose job is to
 # catch a hang rather than to hurry a slow success.
-_SOURCE_TIMEOUT_FAR = 300
+_SOURCE_TIMEOUT_FAR = 400
 
 # Where we are. Queries inside this country use the normal timeout; everything
 # else gets the longer one, because distance to the result is the thing being
@@ -356,7 +370,7 @@ def _timeout_for(where: str) -> int:
 # _SOURCE_TIMEOUT), so a round that also crawls websites and checks social
 # pages needs real room. The time budget for the whole hunt, not this
 # ceiling, is what stops a hunt running forever.
-_ROUND_TIMEOUT = max(240, _SOURCE_TIMEOUT_FAR + 60)
+_ROUND_TIMEOUT = max(240, _SOURCE_TIMEOUT_FAR + 90)
 
 # Below this many qualified leads a run is considered "thin" and tolerates far
 # more empty rounds before giving up — the point at which persistence is worth
