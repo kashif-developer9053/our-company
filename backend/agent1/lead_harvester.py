@@ -320,7 +320,7 @@ _PER_ROUND = 20
 #
 # The detail-lookup pass (see _DETAIL_BUDGET_S in scraper.py) adds up to 60s
 # on top, so the ceiling has to cover scrape + enrichment with margin.
-_SOURCE_TIMEOUT = 400  # seconds for one source in one round
+_SOURCE_TIMEOUT = 360  # seconds for one source in one round
 
 # ...but 75s is measured from HERE. On 2026-11-18 a Memphis search timed out
 # at 75s while a Lahore search returned five leads in 39s from the same
@@ -338,7 +338,7 @@ _SOURCE_TIMEOUT = 400  # seconds for one source in one round
 # this is the number that governs in practice. 300s is roughly 2.4x the
 # observed worst case, which is the right shape for a limit whose job is to
 # catch a hang rather than to hurry a slow success.
-_SOURCE_TIMEOUT_FAR = 400
+_SOURCE_TIMEOUT_FAR = 360
 
 # Where we are. Queries inside this country use the normal timeout; everything
 # else gets the longer one, because distance to the result is the thing being
@@ -372,6 +372,8 @@ def _timeout_for(where: str) -> int:
 # ceiling, is what stops a hunt running forever.
 _ROUND_TIMEOUT = max(240, _SOURCE_TIMEOUT_FAR + 90)
 
+
+
 # Below this many qualified leads a run is considered "thin" and tolerates far
 # more empty rounds before giving up — the point at which persistence is worth
 # most is precisely when little has been found.
@@ -380,9 +382,47 @@ _PERSIST_UNTIL = 20
 # and the next template may still deliver. In a small town — Skardu has a few
 # dozen hotels in total — barren means the place is genuinely exhausted, and
 # sitting through 12 more rounds to prove it is how a hunt ran for an hour
-# with nothing to show. Six is still stubborn enough to get past a couple of
-# unlucky phrasings.
-_BARREN_LIMIT_THIN = 6
+# with nothing to show.
+#
+# Halving it to 6 on 2026-10-27 fixed Skardu and broke everything else,
+# because _BARREN_LIMIT is also 6: the two were identical, so the "persist
+# harder while the haul is thin" rule selected between two equal numbers and
+# did nothing at all. A hunt for 50 leads that had found NONE gave up with
+# exactly the same patience as one that had already found 40.
+#
+# Patience now scales with how empty the haul is, which is what the rule was
+# always trying to express:
+#
+#     nothing found yet   -> _BARREN_LIMIT_EMPTY  (most stubborn)
+#     under _PERSIST_UNTIL-> _BARREN_LIMIT_THIN
+#     a decent pile       -> _BARREN_LIMIT
+#
+# Skardu still stops early: a few dozen hotels means the FIRST round returns
+# businesses, so the hunt is not empty, and it falls to the thin limit rather
+# than the stubborn one.
+_BARREN_LIMIT_THIN = 7
+
+# Nothing has qualified at all. Every remaining template is still untried
+# against this market, and giving up here is what reports "no tattoo studios
+# in Marseille" — a claim the hunt has not earned, since it never found any
+# businesses to reject.
+# Capped by the clock, not by taste: patience the budget cannot pay for is a
+# promise the hunt breaks partway through. "Time budget reached after 13
+# search rounds" was exactly that - the hunt wanted to keep going and ran out
+# of hour. Derived so that raising a timeout can never silently re-create it.
+_BARREN_LIMIT_EMPTY_WANTED = 12
+
+# How many empty rounds a hunt that has found NOTHING will sit through.
+# Twelve is what October allowed and what a city deserves, but it only counts
+# if the clock can pay for it: at a 490s round, twelve rounds is 98 minutes
+# against a 60-minute budget, so the hunt would stop at round 7 regardless of
+# what the limit said. Derived from the budget so the two cannot disagree.
+# Strictly less than the budget, not equal to it: a hunt whose last
+# barren round ends exactly on the hour has no time left to report
+# what it found, which is how a hunt ends in silence.
+_BARREN_LIMIT_EMPTY = min(_BARREN_LIMIT_EMPTY_WANTED,
+                          (_DEFAULT_TIME_BUDGET - _ROUND_TIMEOUT)
+                          // _ROUND_TIMEOUT)
 
 # A town is exhausted when searches keep returning businesses already seen.
 # Once the first source in a round surfaces nothing new, running the other two
@@ -394,6 +434,19 @@ _SKIP_EXTRA_SOURCES_WHEN_BARREN = True
 # comment in harvest_leads: a Seattle hunt spent 42 of 60 minutes on a crawler
 # that timed out every single round.
 _CRAWL_GIVE_UP_AFTER = 2
+
+# The crawler used to get the same ceiling as Maps. It is not the same kind
+# of source: Maps returns twenty businesses with phone numbers, while the
+# crawler searches engines that have been answering 500 INKApi Error and 202
+# throttled for days. In the Marseille hunt log it spent 11.5 MINUTES in
+# round 1 and 2.3 more deciding it had found nothing, twice over, before the
+# give-up rule fired - roughly 23 minutes of a 60-minute hunt, which is why
+# that hunt ran out of time at 13 rounds instead of running out of patience.
+#
+# A round's budget belongs to the source that delivers. The crawler gets a
+# quarter of it: enough to answer when it is working, not enough to spend the
+# hunt when it is not.
+_CRAWL_TIMEOUT_FRACTION = 0.25
 
 # A hunt returning fewer than this has not really answered the question, so it
 # escalates to nearby-area searches before reporting back.
@@ -723,7 +776,7 @@ async def harvest_leads(
                     say(f"Round {rounds_run}: checking published websites…")
                     mined = await asyncio.wait_for(
                         mine_business_websites(query, max_results=_PER_ROUND),
-                        timeout=_src_timeout)
+                        timeout=max(1, _src_timeout * _CRAWL_TIMEOUT_FRACTION))
                     any_source_answered = True
                     crawl_timeouts = 0          # it answered; forget past misses
                     if mined.get("ok"):
@@ -785,7 +838,12 @@ async def harvest_leads(
                 # a few empty rounds is reasonable once there is a decent pile, but
                 # when almost nothing has been found the remaining templates are
                 # exactly what might work, so push on through the empty ones.
-                limit = _BARREN_LIMIT if len(qualified) >= _PERSIST_UNTIL else _BARREN_LIMIT_THIN
+                if len(qualified) >= _PERSIST_UNTIL:
+                    limit = _BARREN_LIMIT
+                elif qualified:
+                    limit = _BARREN_LIMIT_THIN
+                else:
+                    limit = _BARREN_LIMIT_EMPTY
                 # A round where every source TIMED OUT is not evidence about the
                 # market — it is evidence about our connection to it. Reporting
                 # "this niche/area looks exhausted" after six such rounds told the

@@ -146,10 +146,17 @@ class ExhaustedTownProtectionTests(unittest.TestCase):
         expressed as that: the barren-round cutoff must fit comfortably
         inside one hunt, whatever a single round costs.
         """
-        from agent1.lead_harvester import (_BARREN_LIMIT, _BARREN_LIMIT_THIN,
+        from agent1.lead_harvester import (_BARREN_LIMIT, _BARREN_LIMIT_EMPTY,
+                                           _BARREN_LIMIT_THIN,
                                            _DEFAULT_TIME_BUDGET,
                                            _ROUND_TIMEOUT, _SOURCE_TIMEOUT)
-        self.assertLessEqual(_BARREN_LIMIT_THIN, 8)
+        # Patience rises as the haul gets emptier, and the most stubborn case
+        # is the one that has found nothing: every template is still untried.
+        # The bound that matters is not a count, it is that even the most
+        # stubborn case gives up inside the hunt's own budget - asserted
+        # below against _DEFAULT_TIME_BUDGET.
+        self.assertLessEqual(_BARREN_LIMIT, _BARREN_LIMIT_THIN)
+        self.assertLessEqual(_BARREN_LIMIT_THIN, _BARREN_LIMIT_EMPTY)
         self.assertLessEqual(_BARREN_LIMIT, 8)
 
         # A source cannot outlast the round that contains it.
@@ -157,10 +164,10 @@ class ExhaustedTownProtectionTests(unittest.TestCase):
 
         # Enough barren rounds to be sure, at the worst possible round cost,
         # must still leave the hunt time to have done something else first.
-        worst = _BARREN_LIMIT_THIN * _ROUND_TIMEOUT
+        worst = _BARREN_LIMIT_EMPTY * _ROUND_TIMEOUT
         self.assertLess(
             worst, _DEFAULT_TIME_BUDGET,
-            f"{_BARREN_LIMIT_THIN} barren rounds at {_ROUND_TIMEOUT}s each is "
+            f"{_BARREN_LIMIT_EMPTY} barren rounds at {_ROUND_TIMEOUT}s each is "
             f"{worst}s, which exceeds the {_DEFAULT_TIME_BUDGET}s hunt budget "
             f"- a dead town would consume the entire hunt before giving up")
 

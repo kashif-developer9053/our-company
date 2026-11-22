@@ -107,9 +107,15 @@ class ScrollDeadlineTests(unittest.TestCase):
                     await feed.evaluate("el => el.scrollBy(0, el.scrollHeight)")
                     await S._pause(0.7, 1.5)
 
+                # Stop the clock BEFORE teardown. An earlier version of this
+                # test returned the time including browser.close(), which on a
+                # loaded machine took 20s on its own and was reported as the
+                # scroll loop overrunning a 2s deadline - a failure in the
+                # measurement, not in the code under test.
+                spent = _time.monotonic() - started
                 found = await feed.locator("div[role='article']").count()
                 await browser.close()
-                return _time.monotonic() - started, found
+                return spent, found
 
         return asyncio.run(run())
 
