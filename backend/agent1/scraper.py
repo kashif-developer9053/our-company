@@ -220,6 +220,17 @@ async def scrape_google_maps(query: str, max_results: int = 20,
                              country: str = "") -> dict:
     """Return {ok, blocked, message, leads:[...]}. Never raises.
 
+    Runs on an event loop able to launch a browser - see shared.browser_loop
+    for why a Windows backend under `uvicorn --reload` could not scrape at all.
+    """
+    from shared.browser_loop import run_browser_job
+    return await run_browser_job(_scrape_google_maps, query, max_results, country)
+
+
+async def _scrape_google_maps(query: str, max_results: int = 20,
+                              country: str = "") -> dict:
+    """Return {ok, blocked, message, leads:[...]}. Never raises.
+
     `country` is used only to put phone numbers into international form. It is
     passed explicitly rather than read out of `query`, because matching a
     country name inside the query string is ambiguous: "Landscapers in

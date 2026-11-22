@@ -890,6 +890,12 @@ class CustomSMECrawler:
 
 
 async def _render_missing_contacts(results: list[Any]) -> int:
+    """Browser pass, run on a loop that can launch one (see shared.browser_loop)."""
+    from shared.browser_loop import run_browser_job
+    return await run_browser_job(_render_missing_contacts_impl, results)
+
+
+async def _render_missing_contacts_impl(results: list[Any]) -> int:
     """Use a bounded local browser only when static pages expose no email."""
     if os.environ.get("ENABLE_BROWSER_CONTACT_FALLBACK", "true").lower() not in ("1", "true", "yes"):
         return 0

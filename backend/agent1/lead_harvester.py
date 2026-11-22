@@ -811,9 +811,12 @@ async def harvest_leads(
             if rounds_run == 1 and not sweep:
                 try:
                     say("Checking businesses that only have a Facebook page…")
+                    # Same engines as the crawler (DuckDuckGo, Yahoo), so the
+                    # same share of the round: a Morocco hunt spent 230s here
+                    # on five failed searches and found nothing.
                     social = await asyncio.wait_for(
                         discover_social_businesses(niche, where, max_results=_PER_ROUND),
-                        timeout=_src_timeout)
+                        timeout=max(1, _src_timeout * _CRAWL_TIMEOUT_FRACTION))
                     any_source_answered = True
                     if social.get("ok") and social.get("leads"):
                         fresh.extend(social["leads"])
@@ -864,22 +867,16 @@ async def harvest_leads(
             barren_rounds = 0
             _merge(pool, fresh)
 
-            # 3) Find REAL published emails for the new candidates.
-            try:
-                say(f"Round {rounds_run}: looking up contact details for "
-                    f"{len(fresh)} businesses…")
-                await asyncio.wait_for(enrich_lead_emails(fresh, concurrency=8),
-                                       timeout=_src_timeout)
-            except asyncio.TimeoutError:
-                say(f"Round {rounds_run}: contact lookup took too long — "
-                    f"keeping what it found.")
-            except Exception as exc:  # noqa: BLE001
-                log.error("Enrichment failed (isolated): %s", exc)
-
-            # 4) Audit their sites. For a website hunt this is the qualifying
-            #    test; for CRM/ERP/booking it only answers "does their site work",
-            #    which the purpose diagnosis needs — so it must not also claim the
-            #    collection reason.
+            # 3) Audit their sites FIRST. For a website hunt this is the
+            #    qualifying test; for CRM/ERP/booking it only answers "does
+            #    their site work", which the purpose diagnosis needs - so it
+            #    must not also claim the collection reason.
+            #
+            #    It used to run after the contact lookup. Measured 2026-11-22, a
+            #    Morocco round: contact lookup 332s for 20 businesses, audit 11s,
+            #    and then 14 of the 20 were rejected as "site already fine" -
+            #    two thirds of the slowest step spent on businesses the cheapest
+            #    step was about to discard. The two do not depend on each other.
             try:
                 say(f"Round {rounds_run}: checking {len(fresh)} websites…")
                 await asyncio.wait_for(
@@ -891,6 +888,28 @@ async def harvest_leads(
                     f"keeping what finished.")
             except Exception as exc:  # noqa: BLE001
                 log.error("Audit failed (isolated): %s", exc)
+
+            # 4) Find REAL published emails - only for the businesses that can
+            #    still qualify. The rest are rejected below whatever their email.
+            worth_enriching = []
+            for lead in fresh:
+                try:
+                    if _qualifies(service, lead, sweep)[0]:
+                        worth_enriching.append(lead)
+                except Exception:  # noqa: BLE001 - unsure means look it up
+                    worth_enriching.append(lead)
+            if worth_enriching:
+                try:
+                    say(f"Round {rounds_run}: looking up contact details for "
+                        f"{len(worth_enriching)} businesses…")
+                    await asyncio.wait_for(
+                        enrich_lead_emails(worth_enriching, concurrency=8),
+                        timeout=_src_timeout)
+                except asyncio.TimeoutError:
+                    say(f"Round {rounds_run}: contact lookup took too long — "
+                        f"keeping what it found.")
+                except Exception as exc:  # noqa: BLE001
+                    log.error("Enrichment failed (isolated): %s", exc)
 
             # 5) Apply BOTH gates.
             #
