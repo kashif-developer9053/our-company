@@ -469,11 +469,37 @@ async def audit_leads(leads: list[dict], concurrency: int = 5,
                                  headers={"user-agent": _UA}) as client:
         async def one(lead: dict) -> bool:
             site = (lead.get("website") or "").strip()
+            if not site and lead.get("website_unverified"):
+                # The scraper could not open this business's own Maps page, and
+                # in the compact layout the result card never shows a website.
+                # So "no website" here is unknown, not established - and
+                # telling a business with a site that it has none is the
+                # fastest way to lose the reply. Kept for a human glance.
+                why = ("We could not open their Google listing to confirm "
+                       "whether they have a website - check before pitching.")
+                lead["site_audit"] = {
+                    "ok": True, "url": "", "unknown": True, "qualified": False,
+                    "unknown_reason": "website not confirmed - check their listing first",
+                    "findings": [_finding(
+                        "website_unconfirmed", LOW, "Website not confirmed",
+                        "Their listing page could not be opened", why)],
+                    "score": _WEIGHT[LOW], "severity_counts": {LOW: 1},
+                    "headline": "Website not confirmed", "summary": why,
+                    "audited_at": _now(),
+                }
+                if set_reason:
+                    lead["collection_reason"] = why
+                lead["opportunity_score"] = _WEIGHT[LOW]
+                lead["pitch_points"] = []
+                return True
             if not site:
                 lead["site_audit"] = {
                     "ok": True, "url": "", "findings": [_finding(
                         "no_website", CRITICAL, "No website at all",
-                        "No website listed on their public business profile",
+                        (f"Only a {lead.get('social_platform', 'social').title()} page "
+                         f"({lead['social_url']}) — no website of their own"
+                         if lead.get("social_url") else
+                         "No website listed on their public business profile"),
                         "They have no web presence — a new website is the entire opportunity.")],
                     "score": _WEIGHT[CRITICAL], "severity_counts": {CRITICAL: 1},
                     "qualified": True, "headline": "No website at all",

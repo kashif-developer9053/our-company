@@ -158,8 +158,9 @@ def qualifies(service: str, lead: dict, allow_other: bool = False) -> tuple[bool
             # the CEO five seconds, and a lead he can check beats a lead he
             # never sees.
             if audit.get("unknown"):
-                return True, ("we could not open their site automatically "
-                              "(bot protection) — worth a quick look yourself")
+                return True, (audit.get("unknown_reason")
+                              or "we could not open their site automatically "
+                                 "(bot protection) — worth a quick look yourself")
             return False, "their website works — not a website lead"
         # On a sweep, a sound website is not a reason to throw the business
         # away. We sell six other things, and the businesses that invested in

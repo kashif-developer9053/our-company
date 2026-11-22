@@ -5,10 +5,13 @@ user-agent, gradual scrolling, and graceful per-result failure handling. If
 Google blocks/rate-limits or shows a consent/CAPTCHA wall, we detect it, stop
 cleanly, and report it (the caller sets Agent 1 to "error").
 
-Strategy: read the results feed once. Each result card already carries the
-name, rating, review count, category, address, phone and website, so no
-per-business detail page is opened - that stage cost ~25s per business and
-showed a phone for only 3 of 5 places the cards all had phones for.
+Strategy: read the results feed for names, ratings, categories and phones,
+then open each business's own Maps page - three at a time, under a budget -
+to read its website. The page visit is what the October scraper did for every
+result, and it is required: in the compact layout Google serves for many
+searches the result cards carry no website link at all, so a card-only read
+marks every business "no website". A lead whose page could not be opened is
+flagged `website_unverified` and is never pitched as having no site.
 """
 
 from __future__ import annotations
@@ -168,9 +171,25 @@ _SCROLL_DEADLINE_S = 90
 # whose card showed no phone and no website. Most cards show at least one, so
 # this costs a handful of visits rather than twenty, and it recovers exactly
 # the leads that would otherwise be discarded for having no contact.
+#
+# Revised the same day: every business is visited again, as October did. The
+# card alone is not trustworthy for the claim that matters most. An empty
+# website field becomes "No website at all" in the site audit - a qualified
+# lead pitched on not having a site - and a card can simply not show the
+# website button. Pitching "you have no website" to a business that has one is
+# the fastest way to lose the reply, so that claim is now verified on the
+# business's own page before it is made. Visits run in priority order (no
+# website first, then no phone, then the rest) under a budget, so on a slow
+# server the important checks happen and the rest keep their card data.
 _DETAIL_TIMEOUT_MS = 30_000
-_DETAIL_BUDGET_S = 60
-_MAX_DETAIL_VISITS = 8
+_DETAIL_BUDGET_S = 90
+_MAX_DETAIL_VISITS = 40
+
+# Business pages opened at once. One at a time took ~10s each locally, so a
+# 90s budget reached only 8 of 20 businesses and the rest went out with an
+# unverified "no website". Three tabs in one context share the browser
+# process, so this costs page memory rather than another Chromium.
+_DETAIL_TABS = 3
 
 
 async def _pause(a: float = 1.0, b: float = 4.0) -> None:
@@ -375,15 +394,18 @@ async def scrape_google_maps(query: str, max_results: int = 20,
                     if await out.count():
                         website = (await out.first.get_attribute("href")) or ""
                     phone = _phone_from_card(card_text)
-                    lead = _build_lead(name, card_text, phone, website,
+                    lead = _build_lead(name, card_text, phone, "",
                                        country=country)
-                    # Remember where this business lives so the enrichment
-                    # pass below can open its page if the card gave us no way
-                    # to contact it.
-                    if not phone and not website:
-                        href = (await link.first.get_attribute("href")) or ""
-                        if href:
-                            needs_detail.append((lead, href))
+                    _set_website(lead, website)
+                    # Not yet confirmed on the business's own page. In the
+                    # compact Maps layout the cards carry NO website links at
+                    # all, so an empty website here proves nothing.
+                    lead["website_unverified"] = not lead.get("website")
+                    # Every business's own page is opened afterwards, as the
+                    # October scraper did - see _DETAIL_BUDGET_S for why.
+                    href = (await link.first.get_attribute("href")) or ""
+                    if href:
+                        needs_detail.append((lead, href))
                     leads.append(lead)
                 except Exception as exc:  # noqa: BLE001 - one bad card is survivable
                     log.warning("Skipping card %d: %s", i, exc)
@@ -395,6 +417,12 @@ async def scrape_google_maps(query: str, max_results: int = 20,
             # these, under a budget, so a slow server cannot turn a working
             # scrape into a timeout.
             if needs_detail:
+                # Most valuable first, in case the budget runs out: a lead
+                # about to be pitched "you have no website" must be checked
+                # before anything else, then leads with no phone, then the
+                # rest.
+                needs_detail.sort(key=lambda item: (
+                    bool(item[0].get("website")), bool(item[0].get("phone"))))
                 await _fill_missing_contacts(page, needs_detail, country)
 
             # Stop intercepting before the context goes away. Requests still
@@ -425,39 +453,75 @@ async def scrape_google_maps(query: str, max_results: int = 20,
 
 async def _fill_missing_contacts(page, pending: list[tuple[dict, str]],
                                  country: str) -> None:
-    """Open each contactless business's own page and read its phone/website.
+    """Open each business's own Maps page and read its phone and website.
 
-    Never raises and never fails the scrape: a lead that cannot be enriched
-    is returned exactly as the card described it, which is what the caller
-    would have had anyway. Bounded twice - by a wall-clock budget and by a
-    visit count - because this runs inside the harvester's per-source ceiling
-    and a scrape cancelled here would lose every lead it is holding.
+    This is not optional enrichment. In the compact layout Google serves for
+    many searches, the result cards carry no website link at all - measured on
+    2026-11-22, Marseille and Lahore tattoo studios returned 40 "No website at
+    all" leads from cards, and opening the pages found sites for KRONOS STUDIO,
+    L'aiguille, Sparkle Ink and others. Only the business's own page says
+    whether a website exists, which is what the October scraper read.
+
+    Runs _DETAIL_TABS pages in parallel under one wall-clock budget, which
+    also caps each visit's timeout, so the pass can never outlast the
+    harvester's per-source ceiling and lose the leads it is holding. Never
+    raises: a lead that could not be visited keeps `website_unverified`, and
+    the auditor declines to call it "no website".
     """
     started = time.monotonic()
-    filled = 0
-    for lead, href in pending[:_MAX_DETAIL_VISITS]:
-        if time.monotonic() - started > _DETAIL_BUDGET_S:
-            log.info("Detail lookups: stopping after %d of %d (%.0fs spent).",
-                     filled, len(pending), time.monotonic() - started)
-            break
-        try:
-            await page.goto(href, wait_until="domcontentloaded",
-                            timeout=_DETAIL_TIMEOUT_MS)
-            await _pause(0.4, 1.1)
-            phone = await _extract_phone(page)
-            website = await _extract_website(page)
-            if phone:
-                lead["phone"] = normalise_phone(phone, country)
-            if website:
-                lead["website"] = website
-            if phone or website:
-                filled += 1
-        except Exception as exc:  # noqa: BLE001 - one bad place is survivable
-            log.warning("Detail lookup failed for '%s': %s",
-                        (lead.get("business_name") or "?")[:40], exc)
-    if filled:
-        log.info("Detail lookups recovered contact for %d of %d businesses.",
-                 filled, len(pending))
+    queue = list(pending[:_MAX_DETAIL_VISITS])
+    stats = {"visited": 0, "filled": 0}
+
+    def remaining() -> float:
+        return _DETAIL_BUDGET_S - (time.monotonic() - started)
+
+    async def worker(tab) -> None:
+        while queue and remaining() > 3:
+            lead, href = queue.pop(0)
+            try:
+                await tab.goto(href, wait_until="domcontentloaded",
+                               timeout=int(min(_DETAIL_TIMEOUT_MS, remaining() * 1000)))
+                # The panel draws after the HTML arrives. Wait for the
+                # business heading, briefly: a place with neither phone nor
+                # site legitimately has neither button, and that is an answer.
+                try:
+                    await tab.locator("h1").first.wait_for(
+                        timeout=int(min(8_000, max(1.0, remaining() - 1) * 1000)))
+                except Exception:  # noqa: BLE001
+                    pass
+                await _pause(0.4, 1.0)
+                phone = await _extract_phone(tab)
+                website = await _extract_website(tab)
+                stats["visited"] += 1
+                lead["detail_checked"] = True
+                lead["website_unverified"] = False
+                if phone:
+                    lead["phone"] = normalise_phone(phone, country)
+                if website:
+                    _set_website(lead, website)
+                if phone or website:
+                    stats["filled"] += 1
+            except Exception as exc:  # noqa: BLE001 - one bad place is survivable
+                log.warning("Detail lookup failed for '%s': %s",
+                            (lead.get("business_name") or "?")[:40], exc)
+
+    tabs = [page]
+    try:
+        for _ in range(_DETAIL_TABS - 1):
+            tabs.append(await page.context.new_page())
+    except Exception:  # noqa: BLE001 - fewer tabs is slower, not broken
+        pass
+    try:
+        await asyncio.gather(*(worker(t) for t in tabs))
+    finally:
+        for t in tabs[1:]:
+            try:
+                await t.close()
+            except Exception:  # noqa: BLE001
+                pass
+    log.info("Detail lookups: opened %d of %d business pages in %.0fs "
+             "(%d showed a phone or website).", stats["visited"], len(pending),
+             time.monotonic() - started, stats["filled"])
 
 
 async def _extract_phone(page) -> str:
@@ -759,6 +823,35 @@ def _category_and_address(card_text: str, name: str) -> tuple[str, str]:
             return _strip_icon_glyphs(line), ""
     return "", ""
 
+
+
+# Hosts that are a profile, not a website. A tattoo studio whose only "site" is
+# an Instagram page has no website - it is the strongest pitch there is - but
+# auditing instagram.com finds a page that loads fine and rejects the lead as
+# "site already fine". Same rule the social miner already uses: website empty,
+# the profile kept in social_url.
+_SOCIAL_HOSTS = ("instagram.com", "facebook.com", "fb.com", "tiktok.com",
+                 "linktr.ee", "wa.me", "whatsapp.com", "twitter.com", "x.com",
+                 "youtube.com", "linkedin.com", "pinterest.com")
+
+
+def _set_website(lead: dict, url: str) -> None:
+    """Record a business's link as its website, or as a social profile."""
+    url = (url or "").strip()
+    if not url:
+        return
+    host = url.split("//")[-1].split("/")[0].split(":")[0].lower()
+    if host.startswith("www."):
+        host = host[4:]
+    for social in _SOCIAL_HOSTS:
+        if host == social or host.endswith("." + social):
+            lead["social_url"] = url
+            lead["social_platform"] = social.split(".")[0]
+            lead["website"] = ""
+            lead["appears_no_website"] = True
+            return
+    lead["website"] = url
+    lead["appears_no_website"] = False
 
 def _build_lead(name: str, card_text: str, phone: str, website: str,
                 country: str = "") -> dict:

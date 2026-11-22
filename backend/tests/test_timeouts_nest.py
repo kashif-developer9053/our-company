@@ -130,8 +130,10 @@ class TimeoutsNestTests(unittest.TestCase):
         enough - at exactly the ceiling the cancellation and the deadline race,
         and the deadline exists precisely to win that race.
         """
+        # The detail pass (each business's own page, as October did) runs
+        # after scrolling inside the same ceiling, so it counts too.
         stages = ((S._GOTO_TIMEOUT_MS + S._FEED_TIMEOUT_MS) / 1000
-                  + S._SCROLL_DEADLINE_S)
+                  + S._SCROLL_DEADLINE_S + S._DETAIL_BUDGET_S)
         for name, ceiling in (("home", H._SOURCE_TIMEOUT),
                               ("far", H._SOURCE_TIMEOUT_FAR)):
             with self.subTest(market=name):
@@ -140,7 +142,7 @@ class TimeoutsNestTests(unittest.TestCase):
                     f"a worst-case scrape needs {stages}s (goto "
                     f"{S._GOTO_TIMEOUT_MS/1000}s + feed "
                     f"{S._FEED_TIMEOUT_MS/1000}s + scroll "
-                    f"{S._SCROLL_DEADLINE_S}s) but the {name} source ceiling "
+                    f"{S._SCROLL_DEADLINE_S}s + detail {S._DETAIL_BUDGET_S}s) but the {name} source ceiling "
                     f"is {ceiling}s - leaving under 20s to read the cards, so "
                     f"the scrape is cancelled still holding them")
 

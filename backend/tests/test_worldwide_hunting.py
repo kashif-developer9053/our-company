@@ -172,32 +172,41 @@ class ScraperSpeedTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIn(f'"{kind}"', src, f"{kind} requests should be aborted")
 
-    def test_contact_details_come_from_the_results_page(self):
-        """No per-business detail page. That stage was the entire cost.
+    def test_a_no_website_claim_is_checked_on_the_business_page(self):
+        """The card cannot be trusted to show a website. Reversed 2026-11-22.
 
-        Timed on the VPS 2026-11-19, Lahore, 5 results:
-            search page + feed ready ......  11s
-            5 detail pages, 4 in parallel ..  30s   (24-28s EACH)
+        This test used to FORBID opening each business's page, on the premise
+        that "the results page already carries ... phone and website for every
+        business". For the compact layout Google serves for many searches that
+        premise is false: probed 2026-11-22, Marseille tattoo studios, seven
+        result cards, zero outbound links of any kind. Read from cards alone,
+        two website hunts returned 40 leads all marked "No website at all",
+        and opening the pages found real sites for KRONOS STUDIO, L'aiguille,
+        PRISME, KARBONE, Sparkle Ink and Syinger. Every one would have been
+        pitched "you have no website" by mistake.
 
-        Every tab took the same ~25s, so they were not queueing - each detail
-        page is simply slow. That is why 2 tabs and 4 tabs measured identically
-        (56s vs 57s avg, three runs each): parallelism was already saturated
-        and there was nothing left for tuning to win.
+        The Nov-19 timing that removed the visits (24-28s per page) was taken
+        while the scraper still claimed Chrome/125 against Chromium 151, the
+        mismatch that made Google stall its pages. With the real UA and three
+        tabs: 20 of 20 pages opened in 62-75s locally.
 
-        The results page already carries name, rating, reviews, category,
-        address, phone and website for every business, so the whole stage was
-        removable. One page load instead of one-per-business is also what makes
-        distant hunting viable: distance is paid once, not N times.
+        So: the phone may still come from the card, but the website verdict
+        comes from the business's own page, and a page that was never opened
+        must not become "no website".
         """
         src = self._source()
         self.assertIn("_phone_from_card", src,
-                      "the phone must be read from the result card")
-        self.assertNotIn(
-            "_DETAIL_CONCURRENCY", src,
-            "per-business detail pages are gone; the knob should go with them")
-        self.assertNotIn(
-            "await tab.goto(", src,
-            "opening a tab per business is the 30s stage that was removed")
+                      "the card is still the first source of the phone")
+        self.assertIn("_fill_missing_contacts", src,
+                      "each business's own page must be opened to read its website")
+        self.assertIn("website_unverified", src,
+                      "a lead whose page was not opened must be marked unverified")
+        auditor = (self._source().__class__(open(
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "agent1", "site_auditor.py"), encoding="utf-8").read()))
+        self.assertIn(
+            'lead.get("website_unverified")', auditor,
+            "the auditor must not call an unverified lead 'No website at all'")
 
     def test_the_card_is_more_complete_than_the_detail_panel_was(self):
         """The old path also LOST data, which matters more than the speed.
