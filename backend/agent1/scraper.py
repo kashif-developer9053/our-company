@@ -191,6 +191,14 @@ _MAX_DETAIL_VISITS = 40
 # process, so this costs page memory rather than another Chromium.
 _DETAIL_TABS = 3
 
+# Time kept back from the caller's deadline (see `deadline_s`) for the stages
+# that turn a loaded page into leads: reading the cards, and closing the
+# browser. Without them the scrape would spend its whole allowance scrolling
+# or checking pages and be cancelled holding everything.
+_RESERVE_FOR_CARDS_S = 30
+_CLOSE_RESERVE_S = 10
+_MIN_DETAIL_S = 15
+
 
 async def _pause(a: float = 1.0, b: float = 4.0) -> None:
     await asyncio.sleep(random.uniform(a, b))
@@ -217,18 +225,21 @@ async def _launch_browser(playwright):
 
 
 async def scrape_google_maps(query: str, max_results: int = 20,
-                             country: str = "") -> dict:
+                             country: str = "",
+                             deadline_s: float | None = None) -> dict:
     """Return {ok, blocked, message, leads:[...]}. Never raises.
 
     Runs on an event loop able to launch a browser - see shared.browser_loop
     for why a Windows backend under `uvicorn --reload` could not scrape at all.
     """
     from shared.browser_loop import run_browser_job
-    return await run_browser_job(_scrape_google_maps, query, max_results, country)
+    return await run_browser_job(_scrape_google_maps, query, max_results, country,
+                                 deadline_s)
 
 
 async def _scrape_google_maps(query: str, max_results: int = 20,
-                              country: str = "") -> dict:
+                              country: str = "",
+                              deadline_s: float | None = None) -> dict:
     """Return {ok, blocked, message, leads:[...]}. Never raises.
 
     `country` is used only to put phone numbers into international form. It is
@@ -245,6 +256,14 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
         return {"ok": False, "blocked": False, "message": f"Playwright not available: {exc}", "leads": []}
 
     leads: list[dict] = []
+    # The caller's own ceiling, as a point in time. Each stage below checks it
+    # and stops in time to RETURN what it has. The harvester cancelling us
+    # from outside instead loses every business already read - on the 2-core
+    # server, a Brisbane hunt ran seven rounds that way and examined nothing.
+    hard_stop = (time.monotonic() + deadline_s) if deadline_s else None
+
+    def time_left() -> float:
+        return (hard_stop - time.monotonic()) if hard_stop else float("inf")
     browser = None
     try:
         async with async_playwright() as pw:
@@ -280,7 +299,7 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
             page = await context.new_page()
             await page.goto(f"https://www.google.com/maps/search/{query.replace(' ', '+')}",
                             wait_until="domcontentloaded",
-                            timeout=_GOTO_TIMEOUT_MS)
+                            timeout=int(max(1_000, min(_GOTO_TIMEOUT_MS, (time_left() - _RESERVE_FOR_CARDS_S) * 1000))))
             # Was 2-4s. The pause exists to look human and to let the feed
             # render; with images blocked the feed is ready sooner, and the
             # explicit feed.wait_for() below is what actually guarantees it.
@@ -304,7 +323,7 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
 
             feed = page.locator("div[role='feed']")
             try:
-                await feed.wait_for(timeout=_FEED_TIMEOUT_MS)
+                await feed.wait_for(timeout=int(max(1_000, min(_FEED_TIMEOUT_MS, (time_left() - _RESERVE_FOR_CARDS_S) * 1000))))
             except Exception:  # noqa: BLE001
                 if "google.com/maps" not in page.url:
                     return {"ok": False, "blocked": True, "message": "Scraping paused — redirected away from Maps (possible block).", "leads": []}
@@ -342,7 +361,8 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
                 # The harvester's per-source ceiling does not care that thirty
                 # cards were already loaded; it cancels the task and the leads
                 # go with it.
-                if time.monotonic() - scroll_started > _SCROLL_DEADLINE_S:
+                if (time.monotonic() - scroll_started > _SCROLL_DEADLINE_S
+                        or time_left() < _RESERVE_FOR_CARDS_S + _MIN_DETAIL_S):
                     log.info("Maps: stopping the scroll at %d businesses after "
                              "%.0fs (asked for %d) - returning what loaded.",
                              count, time.monotonic() - scroll_started,
@@ -386,6 +406,9 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
             needs_detail: list[tuple[dict, str]] = []
             for i in range(total):
                 if len(leads) >= max_results:
+                    break
+                if time_left() < _RESERVE_FOR_CARDS_S / 2:
+                    log.info("Maps: out of time reading cards - keeping %d.", len(leads))
                     break
                 card = cards.nth(i)
                 try:
@@ -434,7 +457,9 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
                 # rest.
                 needs_detail.sort(key=lambda item: (
                     bool(item[0].get("website")), bool(item[0].get("phone"))))
-                await _fill_missing_contacts(page, needs_detail, country)
+                await _fill_missing_contacts(
+                    page, needs_detail, country,
+                    budget_s=min(_DETAIL_BUDGET_S, time_left() - _CLOSE_RESERVE_S))
 
             # Stop intercepting before the context goes away. Requests still
             # in flight when the browser closes otherwise fire the handler
@@ -463,7 +488,8 @@ async def _scrape_google_maps(query: str, max_results: int = 20,
 
 
 async def _fill_missing_contacts(page, pending: list[tuple[dict, str]],
-                                 country: str) -> None:
+                                 country: str,
+                                 budget_s: float = _DETAIL_BUDGET_S) -> None:
     """Open each business's own Maps page and read its phone and website.
 
     This is not optional enrichment. In the compact layout Google serves for
@@ -484,7 +510,7 @@ async def _fill_missing_contacts(page, pending: list[tuple[dict, str]],
     stats = {"visited": 0, "filled": 0}
 
     def remaining() -> float:
-        return _DETAIL_BUDGET_S - (time.monotonic() - started)
+        return budget_s - (time.monotonic() - started)
 
     async def worker(tab) -> None:
         while queue and remaining() > 3:

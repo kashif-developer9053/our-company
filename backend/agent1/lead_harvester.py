@@ -448,6 +448,13 @@ _CRAWL_GIVE_UP_AFTER = 2
 # hunt when it is not.
 _CRAWL_TIMEOUT_FRACTION = 0.25
 
+# The Maps scraper is told to finish this long before its source ceiling, so
+# it returns its businesses itself instead of being cancelled holding them.
+# A Brisbane hunt on the server ran seven rounds of "Maps took too long" -
+# each one a scrape that had read twenty businesses and was still checking
+# their pages when the ceiling hit, and lost all twenty.
+_SCRAPE_MARGIN_S = 20
+
 # A hunt returning fewer than this has not really answered the question, so it
 # escalates to nearby-area searches before reporting back.
 _MIN_ACCEPTABLE = 20
@@ -728,7 +735,8 @@ async def harvest_leads(
             try:
                 maps = await asyncio.wait_for(
                     scrape_google_maps(query, max_results=_PER_ROUND,
-                                       country=country),
+                                       country=country,
+                                       deadline_s=_src_timeout - _SCRAPE_MARGIN_S),
                     timeout=_src_timeout)
                 any_source_answered = True
                 if maps.get("ok"):
@@ -990,7 +998,8 @@ async def harvest_leads(
             try:
                 mres = await asyncio.wait_for(
                     scrape_google_maps(query, max_results=_PER_ROUND,
-                                       country=country),
+                                       country=country,
+                                       deadline_s=_src_timeout - _SCRAPE_MARGIN_S),
                     timeout=_src_timeout)
                 if mres.get("ok"):
                     wider.extend(mres.get("leads", []))

@@ -257,3 +257,32 @@ class RoundBudgetSanityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ScraperStopsItselfTests(unittest.TestCase):
+    """The harvester must tell the scraper its deadline, not just enforce it.
+
+    A Brisbane hunt on the server, 2026-11-23: seven rounds of "Maps took too
+    long", 0 businesses examined. Each scrape had read its businesses and was
+    still opening their pages when the round's ceiling cancelled it, losing
+    all of them. Reproduced locally: killed from outside at 25s -> 0 leads;
+    told a 45s deadline -> returned 10 verified leads in 16s.
+    """
+
+    def test_every_maps_call_passes_a_deadline_inside_the_ceiling(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "agent1", "lead_harvester.py"), encoding="utf-8").read()
+        calls = src.count("scrape_google_maps(query")
+        self.assertGreater(calls, 0)
+        self.assertEqual(
+            src.count("deadline_s=_src_timeout - _SCRAPE_MARGIN_S"), calls,
+            "a Maps call without a deadline is cancelled holding its leads")
+        self.assertGreater(H._SCRAPE_MARGIN_S, 0)
+
+    def test_the_scraper_keeps_time_back_to_return_its_leads(self):
+        self.assertGreaterEqual(S._RESERVE_FOR_CARDS_S, 10)
+        self.assertGreater(S._CLOSE_RESERVE_S, 0)
+        # The margin plus the scraper's reserves must leave real work time
+        # inside the server's ceiling.
+        work = H._SOURCE_TIMEOUT - H._SCRAPE_MARGIN_S - S._RESERVE_FOR_CARDS_S
+        self.assertGreater(work, 255, "the server's measured scrape is ~255s")
