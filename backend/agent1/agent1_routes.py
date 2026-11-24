@@ -573,6 +573,49 @@ def _existing_lead_keys() -> set[str]:
     return keys
 
 
+# The whole hunt, across every town it moves on to. The first city keeps the
+# harvester's own one-hour limit; nearby towns share what is left.
+_HUNT_TOTAL_BUDGET = 2 * 60 * 60
+# Each nearby town gets this long. Most of what a town has turns up in its
+# first few searches; a cleaning-companies hunt found 96 businesses in 33
+# rounds, the large majority in the early ones.
+_TOWN_BUDGET = 20 * 60
+_MAX_TOWNS = 8
+
+
+async def _nearby_towns(city: str, country: str) -> list[str]:
+    """Towns and suburbs near `city`, nearest first. Empty if unknown.
+
+    Never raises: a hunt that cannot find neighbours simply ends as before.
+    """
+    from .niche_model import _load_json
+    where = ", ".join(x for x in (city, country) if x)
+    prompt = (
+        f"List up to {_MAX_TOWNS} real towns, cities or large suburbs within about "
+        f"50 km of {where}, nearest first, each with its own local businesses. "
+        f"Same country only. Do not include {city} itself.\n\n"
+        'Respond with ONLY a raw JSON array of names, e.g. ["Town A", "Town B"].'
+    )
+    try:
+        res = await agent_task("agent1", prompt, task_hint=f"nearby towns: {where}",
+                               max_tokens=300, purpose="task")
+        if not res.get("ok"):
+            log.warning("Nearby towns for %s unavailable: %s", where, res.get("error"))
+            return []
+        raw = _load_json(res["text"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Nearby towns for %s failed (isolated): %s", where, exc)
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        name = item.strip() if isinstance(item, str) else ""
+        if name and len(name) <= 60 and name.lower() not in {o.lower() for o in out}:
+            out.append(name)
+    return out[:_MAX_TOWNS]
+
+
 async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
                               exclude: set, progress) -> dict:
     """Run the hunt over however many niches the mode calls for.
@@ -603,80 +646,121 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
     message = ""
     rejected: dict[str, int] = {}
     searched: list[str] = []
+    towns_searched: list[str] = []
     too_big = 0
-
     cancelled = False
-    for i, niche in enumerate(niches, 1):
-        if len(leads) >= target:
-            break
-        remaining = target - len(leads)
-        if mode != "niche" and niche:
-            progress(f"[{i}/{len(niches)}] {niche} — {len(leads)}/{target} so far")
-        try:
-            res = await harvest_leads(
-                niche, body.city, body.country, target=remaining,
-                exclude_keys=seen, progress=progress,
-                # A sweep chose no service, so the "website" the UI left in
-                # the field must not bias the diagnosis or the size test.
-                service="" if mode == "area" else body.service,
-                sweep=(mode == "area"),
-                contact=body.contact,
-            )
-        except asyncio.CancelledError:
-            # Reaching here means the cancellation landed on an await OUTSIDE
-            # harvest_leads, which now handles its own stop and returns its
-            # qualified leads normally. This path therefore loses only the
-            # niche in flight, not the ones already walked.
-            cancelled = True
-            break
-        except Exception as exc:  # noqa: BLE001 - one dead niche never ends a sweep
-            log.error("Niche '%s' failed (isolated): %s", niche, exc)
-            continue
 
-        # harvest_leads caught the stop itself and returned what it had.
-        # Without this the walk would carry on to the next niche, and the CEO
-        # would watch a hunt they stopped keep running.
-        if res.get("cancelled"):
-            cancelled = True
-        if res.get("contact_mismatch"):
-            contact_mismatch = True
-        message = res.get("message") or message
-
-        rounds += res.get("rounds", 0)
-        examined += res.get("examined", 0)
-        for k, v in (res.get("rejected") or {}).items():
-            rejected[k] = rejected.get(k, 0) + v
-
-        fresh = res.get("leads") or []
-        if mode == "area":
-            # A sweep returns whatever is on the road. The niche modes get
-            # their size test from the service definition; this mode has to
-            # apply its own or it fills up with branches of chains.
-            kept = []
-            for lead in fresh:
-                ok, why = is_small_business(lead)
-                if ok:
-                    kept.append(lead)
-                else:
-                    too_big += 1
-                    rejected["too_big_for_sweep"] = rejected.get("too_big_for_sweep", 0) + 1
-            fresh = kept
-
-        for lead in fresh:
-            key = (lead.get("website") or lead.get("business_name") or "").strip().lower()
-            if key and key in seen:
+    async def walk(town: str, walk_niches: list[str], budget: int | None) -> None:
+        """Search every niche in one town, adding what qualifies to `leads`."""
+        nonlocal examined, rounds, contact_mismatch, message, too_big, cancelled
+        town_started = time.monotonic()
+        for i, niche in enumerate(walk_niches, 1):
+            if len(leads) >= target or cancelled or contact_mismatch:
+                return
+            left = None if budget is None else int(budget - (time.monotonic() - town_started))
+            if left is not None and left < 60:
+                return
+            remaining = target - len(leads)
+            if mode != "niche" and niche:
+                progress(f"[{i}/{len(walk_niches)}] {niche} in {town or body.country} "
+                         f"— {len(leads)}/{target} so far")
+            kwargs = {} if left is None else {"time_budget": left}
+            try:
+                res = await harvest_leads(
+                    niche, town, body.country, target=remaining,
+                    exclude_keys=seen, progress=progress,
+                    # A sweep chose no service, so the "website" the UI left in
+                    # the field must not bias the diagnosis or the size test.
+                    service="" if mode == "area" else body.service,
+                    sweep=(mode == "area"),
+                    contact=body.contact,
+                    **kwargs,
+                )
+            except asyncio.CancelledError:
+                # Reaching here means the cancellation landed on an await OUTSIDE
+                # harvest_leads, which now handles its own stop and returns its
+                # qualified leads normally. This path therefore loses only the
+                # niche in flight, not the ones already walked.
+                cancelled = True
+                return
+            except Exception as exc:  # noqa: BLE001 - one dead niche never ends a sweep
+                log.error("Niche '%s' in '%s' failed (isolated): %s", niche, town, exc)
                 continue
-            if key:
-                seen.add(key)
-            # A sweep has no niche to stamp; the scraper's own category is
-            # what the business actually is, so keep that instead of blank.
-            if niche:
-                lead.setdefault("niche", niche)
-            elif lead.get("category"):
-                lead.setdefault("niche", str(lead["category"])[:60])
-            leads.append(lead)
-        if fresh and niche:
-            searched.append(niche)
+
+            # harvest_leads caught the stop itself and returned what it had.
+            # Without this the walk would carry on to the next niche, and the CEO
+            # would watch a hunt they stopped keep running.
+            if res.get("cancelled"):
+                cancelled = True
+            if res.get("contact_mismatch"):
+                contact_mismatch = True
+            message = res.get("message") or message
+
+            rounds += res.get("rounds", 0)
+            examined += res.get("examined", 0)
+            for k, v in (res.get("rejected") or {}).items():
+                rejected[k] = rejected.get(k, 0) + v
+
+            fresh = res.get("leads") or []
+            if mode == "area":
+                # A sweep returns whatever is on the road. The niche modes get
+                # their size test from the service definition; this mode has to
+                # apply its own or it fills up with branches of chains.
+                kept = []
+                for lead in fresh:
+                    ok, why = is_small_business(lead)
+                    if ok:
+                        kept.append(lead)
+                    else:
+                        too_big += 1
+                        rejected["too_big_for_sweep"] = rejected.get("too_big_for_sweep", 0) + 1
+                fresh = kept
+
+            for lead in fresh:
+                key = (lead.get("website") or lead.get("business_name") or "").strip().lower()
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                # A sweep has no niche to stamp; the scraper's own category is
+                # what the business actually is, so keep that instead of blank.
+                if niche:
+                    lead.setdefault("niche", niche)
+                elif lead.get("category"):
+                    lead.setdefault("niche", str(lead["category"])[:60])
+                leads.append(lead)
+            if fresh and niche and niche not in searched:
+                searched.append(niche)
+            if fresh and town and town not in towns_searched:
+                towns_searched.append(town)
+
+    await walk(body.city, niches, None)
+
+    # A city running dry is not the end of the hunt. A cleaning-companies
+    # hunt asked for 50, searched every phrasing in its city, and stopped
+    # with 1 - while the towns around it had never been searched at all.
+    # Keep going, town by town, until the target is met, the CEO stops it,
+    # or the overall time limit is reached.
+    if (body.city and len(leads) < target and not cancelled and not contact_mismatch
+            and time.monotonic() - started < _HUNT_TOTAL_BUDGET - 120):
+        towns = await _nearby_towns(body.city, body.country)
+        towns = [t for t in towns if t.strip().lower() != body.city.strip().lower()]
+        if not towns:
+            progress(f"{body.city} has run dry and I could not work out which towns "
+                     f"are near it - try widening the location.")
+        # Niches that already produced leads go first: they are what this
+        # area actually has.
+        town_niches = searched + [n for n in niches if n not in searched]
+        for town in towns:
+            if len(leads) >= target or cancelled or contact_mismatch:
+                break
+            left = _HUNT_TOTAL_BUDGET - (time.monotonic() - started)
+            if left < 120:
+                progress(f"Time limit reached at {len(leads)}/{target}.")
+                break
+            progress(f"{len(leads)}/{target} so far - {body.city} has run dry, "
+                     f"moving on to {town}")
+            await walk(town, town_niches, int(min(_TOWN_BUDGET, left)))
 
     if mode == "area":
         # Only visible across the whole sweep: the same name in four places is
@@ -694,6 +778,7 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
             "found": min(len(leads), target), "complete": len(leads) >= target,
             "elapsed_seconds": int(time.monotonic() - started),
             "rejected": rejected, "niches_searched": searched,
+            "towns_searched": towns_searched,
             "mode": mode, "cancelled": cancelled,
             "contact_mismatch": contact_mismatch, "harvest_message": message}
 
