@@ -156,5 +156,32 @@ class RouteReportsTheRealPictureTests(unittest.TestCase):
         self.assertIn('"elapsed_seconds": int(time.monotonic() - started)', src)
 
 
+class RouteCountsWhatItFoundTests(unittest.IsolatedAsyncioTestCase):
+    """A cleaning-companies hunt staged 1 lead and the page said "Found 0"."""
+
+    async def test_found_and_complete_reach_the_page(self):
+        from types import SimpleNamespace
+
+        async def one_lead(niche, city="", country="", **k):
+            return {"leads": [{"business_name": "Sparkle Cleaners",
+                               "phone": "+44 7700 900123"}],
+                    "rounds": 33, "examined": 96, "rejected": {}}
+
+        orig = H.harvest_leads
+        H.harvest_leads = one_lead
+        try:
+            body = SimpleNamespace(mode="niche", niche="Cleaning companies",
+                                   service="website", city="Leeds",
+                                   country="United Kingdom", contact="both")
+            res = await R._hunt_across_niches(body, 100, "Leeds", set(),
+                                              lambda m: None)
+        finally:
+            H.harvest_leads = orig
+        self.assertEqual(res["found"], 1)
+        self.assertFalse(res["complete"])
+        res_full = dict(res, found=100, complete=True)
+        self.assertTrue(res_full["complete"])
+
+
 if __name__ == "__main__":
     unittest.main()

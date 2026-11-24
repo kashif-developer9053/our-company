@@ -687,7 +687,11 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
 
     # This used to hard-code the elapsed time to 0, and nothing else set it, so
     # every finished hunt read "0 min" — including one that ran for an hour.
+    # "found" and "complete" were never returned, so the run kept the 0 it was
+    # created with: a hunt with a lead waiting read "Found 0 qualified leads",
+    # and _next_options treated every hunt as having found nothing.
     return {"leads": leads[:target], "examined": examined, "rounds": rounds,
+            "found": min(len(leads), target), "complete": len(leads) >= target,
             "elapsed_seconds": int(time.monotonic() - started),
             "rejected": rejected, "niches_searched": searched,
             "mode": mode, "cancelled": cancelled,
