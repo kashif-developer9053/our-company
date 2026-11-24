@@ -592,12 +592,15 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
     mode = resolve_mode(body.mode, body.niche, body.service)
     niches = plan(mode, body.niche, body.service, target)
     if not niches:
-        return {"leads": [], "examined": 0, "rounds": 0, "elapsed": 0,
+        return {"leads": [], "examined": 0, "rounds": 0, "elapsed_seconds": 0,
                 "rejected": {}, "niches_searched": []}
 
+    started = time.monotonic()
     leads: list[dict] = []
     seen = set(exclude)
     examined = rounds = 0
+    contact_mismatch = False
+    message = ""
     rejected: dict[str, int] = {}
     searched: list[str] = []
     too_big = 0
@@ -635,6 +638,9 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
         # would watch a hunt they stopped keep running.
         if res.get("cancelled"):
             cancelled = True
+        if res.get("contact_mismatch"):
+            contact_mismatch = True
+        message = res.get("message") or message
 
         rounds += res.get("rounds", 0)
         examined += res.get("examined", 0)
@@ -679,9 +685,13 @@ async def _hunt_across_niches(body: "HarvestBody", target: int, where: str,
         if dropped:
             rejected["chain_branches"] = rejected.get("chain_branches", 0) + dropped
 
+    # This used to hard-code the elapsed time to 0, and nothing else set it, so
+    # every finished hunt read "0 min" — including one that ran for an hour.
     return {"leads": leads[:target], "examined": examined, "rounds": rounds,
-            "elapsed": 0, "rejected": rejected, "niches_searched": searched,
-            "mode": mode, "cancelled": cancelled}
+            "elapsed_seconds": int(time.monotonic() - started),
+            "rejected": rejected, "niches_searched": searched,
+            "mode": mode, "cancelled": cancelled,
+            "contact_mismatch": contact_mismatch, "harvest_message": message}
 
 
 async def _run_hunt(run_id: str, body: "HarvestBody", target: int, already: int,
@@ -775,9 +785,13 @@ async def _run_hunt(run_id: str, body: "HarvestBody", target: int, already: int,
         runs[run_id] = {**runs.get(run_id, {}),
                         "status": "stopped" if stopped else "done", "added": 0,
                         "batch_id": "", **result, "finished_at": _now_iso(),
+                        # The harvester's own summary says WHY nothing
+                        # qualified; the last progress line only says what
+                        # it was doing when it finished.
                         "message": ("Hunt stopped — nothing had qualified yet."
                                     if stopped else
-                                    runs.get(run_id, {}).get("message", "")),
+                                    result.get("harvest_message")
+                                    or runs.get(run_id, {}).get("message", "")),
                         "next_options": _next_options(body.niche, result)}
         return
 
@@ -872,6 +886,18 @@ def _next_options(niche: str, result: dict) -> list[dict]:
          "label": "Stop here",
          "hint": "Review and approve what I've found."},
     ]
+    if result.get("contact_mismatch"):
+        # Searching again, wider or in another niche, finds more of the same
+        # landline-only or email-less businesses. The setting is the problem.
+        rej = result.get("rejected") or {}
+        options[0]["primary"] = False
+        options.insert(0, {
+            "action": "contact_both",
+            "label": "Hunt again with contact: Either",
+            "primary": True,
+            "hint": (f"{rej.get('wrong_contact_type', 0)} good prospects were skipped only "
+                     f"because of the contact type. 'Either' keeps them with their phone."),
+        })
     return options
 
 

@@ -9,7 +9,8 @@ interface Result {
   elapsed_seconds: number; added: number; message: string; next_options: NextOption[];
   rejected: { no_contact?: number; good_site?: number; guessed_email_only?: number;
               too_big_for_sweep?: number; chain_branches?: number;
-              wrong_contact_type?: number };
+              wrong_contact_type?: number; contact_landline?: number;
+              contact_no_email?: number };
   // Purpose and area hunts walk several business types; these say which ones
   // actually produced something, so the next hunt can be aimed better.
   nichesSearched: string[];
@@ -118,7 +119,8 @@ export default function LeadHunter({ onDone }: { onDone?: () => void }) {
     return () => { on = false; clearInterval(t); };
   }, [busy]);
 
-  const run = async (opts?: { niche?: string; city?: string; country?: string; continueNiche?: boolean }) => {
+  const run = async (opts?: { niche?: string; city?: string; country?: string; continueNiche?: boolean;
+                              contact?: "both" | "email" | "whatsapp" }) => {
     const n = (opts?.niche ?? niche).trim();
     // Only a niche hunt needs a niche. The other two modes need a place,
     // because they choose the business types themselves.
@@ -141,7 +143,8 @@ export default function LeadHunter({ onDone }: { onDone?: () => void }) {
         continue_niche: opts?.continueNiche ?? false,
         service,
         mode,
-        contact,
+        // setContact has not applied yet when "Hunt again with Either" runs.
+        contact: opts?.contact ?? contact,
       });
       if (!r.ok) { setErr(r.error || "Hunt failed."); return; }
       setLastNiche(n);
@@ -273,6 +276,7 @@ export default function LeadHunter({ onDone }: { onDone?: () => void }) {
     if (action === "more_same_niche") { run({ niche: lastNiche || niche, continueNiche: true }); return; }
     if (action === "widen_location") { setCity(""); run({ niche: lastNiche || niche, city: "", continueNiche: true }); return; }
     if (action === "different_niche") { setResult(null); setNiche(""); return; }
+    if (action === "contact_both") { setContact("both"); run({ niche: lastNiche || niche, continueNiche: true, contact: "both" }); return; }
   };
 
   return (
@@ -455,7 +459,10 @@ export default function LeadHunter({ onDone }: { onDone?: () => void }) {
               <span>{result.rejected.too_big_for_sweep} skipped — too big or too new</span>
             )}
             {!!result.rejected.wrong_contact_type && (
-              <span>{result.rejected.wrong_contact_type} skipped — not the contact type you asked for</span>
+              <span>{result.rejected.wrong_contact_type} skipped — not the contact type you asked for
+                {!!result.rejected.contact_landline && ` (${result.rejected.contact_landline} landline only)`}
+                {!!result.rejected.contact_no_email && ` (${result.rejected.contact_no_email} no email)`}
+              </span>
             )}
             {!!result.rejected.chain_branches && (
               <span>{result.rejected.chain_branches} skipped — branches of chains</span>

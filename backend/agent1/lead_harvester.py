@@ -588,6 +588,34 @@ def has_real_contact(lead: dict) -> tuple[bool, str]:
     return False, "no verified contact method (guessed addresses don't count)"
 
 
+def _count_wrong_contact(rejected: dict, why: str) -> None:
+    """Count a contact-type rejection, and say which kind it was.
+
+    "31 skipped — not the contact type you asked for" told the CEO nothing
+    they could act on. Landline-only and no-email are different problems with
+    different fixes, so they are counted apart.
+    """
+    rejected["wrong_contact_type"] += 1
+    if "landline" in why or "no phone" in why:
+        rejected["contact_landline"] = rejected.get("contact_landline", 0) + 1
+    elif "no email" in why:
+        rejected["contact_no_email"] = rejected.get("contact_no_email", 0) + 1
+
+
+# A hunt whose prospects are all being thrown out for their contact type does
+# not improve by searching longer: UK estate agents list landlines, and a
+# business with no website rarely publishes an email. After this many such
+# prospects with none kept, the hunt stops and says so instead of using the
+# whole hour.
+_CONTACT_MISMATCH_AFTER = 10
+
+
+def _contact_word(want: str, article: bool = False) -> str:
+    if (want or "").strip().lower() == "whatsapp":
+        return "a mobile number" if article else "mobile number"
+    return "an email address" if article else "email address"
+
+
 def wanted_contact(lead: dict, want: str) -> tuple[bool, str]:
     """Does this lead have the kind of contact the CEO asked to collect?
 
@@ -665,7 +693,9 @@ async def harvest_leads(
     pool: dict[str, dict] = {}       # every business seen this run
     qualified: dict[str, dict] = {}  # those meeting BOTH criteria
     rejected = {"no_contact": 0, "good_site": 0, "guessed_email_only": 0,
-                "wrong_contact_type": 0, "chain_branch": 0}
+                "wrong_contact_type": 0, "chain_branch": 0,
+                "contact_landline": 0, "contact_no_email": 0}
+    contact_mismatch = False
     rounds_run = 0
     # The web crawler is allowed to fail twice before the hunt stops asking.
     #
@@ -943,18 +973,24 @@ async def harvest_leads(
                     if (lead.get("email_confidence") or "") == "guessed":
                         rejected["guessed_email_only"] += 1
                     continue
-                # Only the kind of contact this campaign can actually use.
-                type_ok, _why = wanted_contact(lead, contact)
-                if not type_ok:
-                    rejected["wrong_contact_type"] += 1
-                    continue
                 # For website work the audit decides. For CRM/ERP/booking the
                 # audit is the wrong test — a business with a perfect site may
                 # still be running stock on paper — so size decides instead.
                 # A sweep asks neither: it keeps whatever we can sell something to.
+                #
+                # This runs BEFORE the contact-type check. Emails are only
+                # looked for on businesses that pass it, so checking "has an
+                # email" first counted every good-site business as "not the
+                # contact type you asked for" — an estate-agent hunt reported
+                # 31 of those and 0 "site already fine".
                 fits, why_not = _qualifies(service, lead, sweep)
                 if not fits:
                     rejected["good_site"] += 1
+                    continue
+                # Only the kind of contact this campaign can actually use.
+                type_ok, why_type = wanted_contact(lead, contact)
+                if not type_ok:
+                    _count_wrong_contact(rejected, why_type)
                     continue
                 lead["contact_verified"] = contact_desc
                 _stamp_purpose(lead, service)
@@ -969,8 +1005,17 @@ async def harvest_leads(
                      f"{rejected['good_site']} site already fine"]
             if rejected["chain_branch"]:
                 parts.append(f"{rejected['chain_branch']} chain branches")
+            if rejected["wrong_contact_type"]:
+                parts.append(f"{rejected['wrong_contact_type']} wrong contact type")
             say(f"Round {rounds_run} done — {len(qualified)}/{target} qualified "
                 f"({', '.join(parts)})")
+
+            if (not qualified and (contact or "both").strip().lower() != "both"
+                    and rejected["wrong_contact_type"] >= _CONTACT_MISMATCH_AFTER):
+                contact_mismatch = True
+                say(f"{rejected['wrong_contact_type']} businesses were good prospects but had "
+                    f"no {_contact_word(contact)} — stopping rather than searching for an hour.")
+                break
 
     except asyncio.CancelledError:
         # The CEO pressed stop. Everything already in `qualified` is real work
@@ -983,7 +1028,7 @@ async def harvest_leads(
     # not ranking under this exact city wording. Retry with nearby-area phrasing
     # before giving up, rather than handing back a near-empty result and making
     # the CEO work out that "widen the location" was the missing step.
-    if (not was_cancelled
+    if (not was_cancelled and not contact_mismatch
             and len(qualified) < min(target, _MIN_ACCEPTABLE)
             and city
             and time.perf_counter() - started < time_budget * 0.75):
@@ -1042,13 +1087,13 @@ async def harvest_leads(
                 if not contact_ok:
                     rejected["no_contact"] += 1
                     continue
-                type_ok, _why = wanted_contact(lead, contact)
-                if not type_ok:
-                    rejected["wrong_contact_type"] += 1
-                    continue
                 fits, why_not = _qualifies(service, lead, sweep)
                 if not fits:
                     rejected["good_site"] += 1
+                    continue
+                type_ok, why_type = wanted_contact(lead, contact)
+                if not type_ok:
+                    _count_wrong_contact(rejected, why_type)
                     continue
                 lead["contact_verified"] = contact_desc
                 _stamp_purpose(lead, service)
@@ -1082,6 +1127,16 @@ async def harvest_leads(
         # Searching the same niche again for website work will return the same
         # nothing.
         advice = "To get more, try a wider location or another niche."
+        if contact_mismatch:
+            why = (f"{rejected['wrong_contact_type']} businesses were real prospects, but "
+                   f"none had {_contact_word(contact, article=True)}"
+                   + (f" ({rejected['contact_landline']} list only a landline, which "
+                      f"cannot have WhatsApp)" if rejected.get("contact_landline") else "")
+                   + (f" ({rejected['contact_no_email']} publish no email — businesses "
+                      f"without a website rarely do)" if rejected.get("contact_no_email") else "")
+                   + ".")
+            advice = ('Run it again with contact set to "Either" to keep them — you '
+                      'can still phone them.')
         if (not sweep and is_website_service(service)
                 and rejected["good_site"] > max(len(leads), 3)):
             advice = (f"Most businesses here already have a working website, so there is "
@@ -1116,6 +1171,7 @@ async def harvest_leads(
         "examined": len(pool),
         "rejected": rejected,
         "elapsed_seconds": elapsed,
+        "contact_mismatch": contact_mismatch,
         "niche": niche,
         "city": city,
         "country": country,
