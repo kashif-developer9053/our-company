@@ -48,7 +48,15 @@ _PLANNING_RE = re.compile("|".join(_PLANNING), re.I | re.M)
 # A real message opens with a greeting. Used to find the message inside a plan.
 _GREETING_RE = re.compile(
     r"^\s*\**\s*(?:\*?line\s*\d\s*:?\*?\s*)?"
-    r"(salam|assalam|as-salam|hello|hi)\b", re.I)
+    # Every language the desk writes in, or a non-English message inside a
+    # plan would be lost: "Merhaba" or "Olá" opens the real message as surely
+    # as "Salam" does.
+    r"(?:(?:salam|assalam|as-salam|hello|hi|merhaba|ol[aá]|oi|hola|bonjour|"
+    r"hallo|guten tag|ciao|buongiorno|dzie[nń] dobry|bun[aă]|namaste|namaskar|"
+    r"halo|selamat|xin ch[aà]o|kumusta|magandang|jambo|habari|shalom|god dag|"
+    r"hej|hei|hoi|goedendag|kalimera|здравствуйте|привет|добрий день|γεια)\b"
+    # Scripts where \b does not mark a word's end.
+    r"|السلام|مرحبا|سلام|שלום|สวัสดี|你好|您好|こんにちは|안녕하세요)", re.I)
 
 # Strip the markdown scaffolding a planned line carries.
 _LINE_LABEL = re.compile(r"^\s*\*+\s*|^\s*\d+\.\s*|\*?line\s*\d\s*:\*?\s*|\*+\s*$", re.I)

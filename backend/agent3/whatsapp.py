@@ -264,7 +264,8 @@ def serialize(lead: dict) -> dict:
                          or _inferred_wa(lead)),
         # Languages worth offering for this lead's country/city, best first.
         "languages": [{"code": c, "label": _lang_label(c)}
-                      for c in _languages_for(lead.get("country", ""), lead.get("city", ""))],
+                      for c in _languages_for(lead.get("country", ""), lead.get("city", ""),
+                                              lead.get("phone", ""))],
         # Where this number came from. A person we contacted asked how we got
         # his details and we could not answer from the UI — anyone messaging a
         # stranger should be able to say where the number came from before

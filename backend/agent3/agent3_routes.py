@@ -34,6 +34,7 @@ from .email_designer import render_email_html, render_email_lite
 from .engagement import summary as engagement_overview
 from .engagement import sync_engagement
 from .followup import ANGLE_BRIEF as FOLLOWUP_ANGLE_BRIEF
+from .languages import country_for
 from .languages import instruction_for as language_instruction
 from .niche_services import audience_for as niche_audience_for
 from .niche_services import services_for as niche_services_for
@@ -1078,7 +1079,11 @@ WA_SYSTEM = (
     "reads this on a phone between customers. Anything longer is scrolled past and never "
     "answered. Every sentence must earn its place \u2014 cut any word that is not doing work.\n\n"
     "THE SHAPE \u2014 four beats, one line each:\n"
-    "1. Greeting plus who you are: 'Salam, I'm <name> from <company>.'\n"
+    "1. Greeting plus who you are: 'Salam, I'm <name> from <company>.' Use the greeting a "
+    "business owner in THEIR country expects, in the message's language: Salam in Pakistan "
+    "and the Gulf, Merhaba in Turkey, Olá in Brazil, Hola in Spanish-speaking countries, "
+    "Bonjour in French-speaking ones, Hello in the UK or US. The examples below are "
+    "Pakistani, which is why they say Salam.\n"
     "2. THE HOOK. One specific, checkable fact about THEIR business, taken from the brief \u2014 "
     "their rating, their review count, that their site does not open, that they have none. "
     "This is the whole message. An owner gets ten messages a day that could have been sent to "
@@ -1215,7 +1220,8 @@ def whatsapp_leads(status: str = "all", only_usable: bool = True, limit: int = 3
 
 class WaMessageBody(BaseModel):
     lead_id: str
-    # english | roman_urdu | arabic | spanish | french — see agent3/languages.py
+    # A code from agent3/languages.py (english, turkish, portuguese_br, …);
+    # an unknown code falls back to English.
     language: str = "english"
 
 
@@ -1270,6 +1276,12 @@ async def whatsapp_message(body: WaMessageBody):
     # Language comes from where the business actually is. Roman Urdu was being
     # offered for every lead, including clinics in Jubail and Mexico.
     lang = f"LANGUAGE: {language_instruction(body.language)}"
+    # The country decides the greeting, and many leads have no city recorded:
+    # a Brazilian lead with no city was greeted "Salam" because the writer
+    # had nothing to tell it where the business was.
+    country = (lead.get("country") or "").strip() or country_for(
+        "", lead.get("city", ""), lead.get("phone", "")).title()
+    where_lead = ", ".join(x for x in (lead.get("city", ""), country) if x) or "their area"
     if body.language != "english":
         # The worked example further down is English; without this the model
         # copies its language along with its shape.
@@ -1279,7 +1291,7 @@ async def whatsapp_message(body: WaMessageBody):
         f"{lang}\n\n"
         f"INTRODUCE YOURSELF AS: {profile.get('sender_name','')} from "
         f"{profile.get('company_name','')} — this goes in the FIRST line, every time.\n\n"
-        f"WHO YOU ARE WRITING TO: {lead.get('business_name')} — {niche} in {lead.get('city','')}\n"
+        f"WHO YOU ARE WRITING TO: {lead.get('business_name')} — {niche} in {where_lead}\n"
         f"WHO THEY WANT TO REACH: {audience}\n\n"
         + (f"{pitch}\n\n" if pitch else
            f"WHAT YOU FOUND (say the consequence in ONE plain clause, never the technical "
