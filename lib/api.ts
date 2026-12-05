@@ -513,6 +513,46 @@ export const writeWhatsAppMessage = (lead_id: string, language = "english") =>
 export const updateWhatsAppLead = (id: string, body: { status?: string; remarks?: string; message?: string }) =>
   req<{ ok: boolean; lead: WhatsAppLead }>(`/agent3/whatsapp/leads/${id}`, { method: "PUT", body: JSON.stringify(body) });
 
+// ---- WhatsApp conversations (paste a reply, get a suggested answer) -------
+// Nothing is sent from here: the CEO sends on WhatsApp and marks it sent.
+export interface WaSentLead {
+  id: string; business_name: string; niche: string; city: string; country: string;
+  number: string; number_display: string; status: WhatsAppLead["status"];
+  sent_at: string; last_at: string; last_text: string; last_direction: "in" | "out";
+  messages: number; has_suggestion: boolean; opted_out: boolean;
+}
+export interface WaAnalysis {
+  language: string; english: string; intent: string; stage: string;
+  next_action: string; reply: string; reply_english: string; opted_out: boolean;
+}
+export interface WaEntry {
+  id: string; direction: "in" | "out"; kind: "first_message" | "reply" | "customer";
+  text: string; language: string; english: string; created_at: string;
+  analysis?: { intent: string; stage: string; next_action: string; opted_out: boolean };
+}
+export interface WaConversation {
+  ok: boolean; error?: string; duplicate?: boolean;
+  lead: { id: string; business_name: string; niche: string; city: string; country: string;
+          number: string; number_display: string; status: string };
+  entries: WaEntry[];
+  suggestion: { for_id: string; reply: string; reply_english: string; language: string;
+                created_at: string } | null;
+  opted_out: boolean;
+  analysis?: WaAnalysis;
+}
+export const getWhatsAppSent = () =>
+  req<{ ok: boolean; leads: WaSentLead[]; total: number }>("/agent3/whatsapp/sent");
+export const getWhatsAppConversation = (id: string) =>
+  req<WaConversation>(`/agent3/whatsapp/leads/${id}/conversation`);
+export const analyzeWhatsAppReply = (id: string, text: string) =>
+  req<WaConversation>(`/agent3/whatsapp/leads/${id}/reply/analyze`,
+    { method: "POST", body: JSON.stringify({ text }) });
+export const regenerateWhatsAppReply = (id: string) =>
+  req<WaConversation>(`/agent3/whatsapp/leads/${id}/reply/regenerate`, { method: "POST" });
+export const markWhatsAppReplySent = (id: string, text: string) =>
+  req<WaConversation>(`/agent3/whatsapp/leads/${id}/reply/sent`,
+    { method: "POST", body: JSON.stringify({ text }) });
+
 export interface NextOption { action: string; label: string; hint: string; primary?: boolean }
 export const harvestLeads = (body: {
   niche: string; city?: string; country?: string; target?: number;

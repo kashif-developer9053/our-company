@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/lib/api";
 import type { WhatsAppLead } from "@/lib/api";
+import WhatsAppConversations from "./WhatsAppConversations";
 
 // WhatsApp outreach desk. The app WRITES the message and opens WhatsApp with it
 // pre-typed — the CEO presses send themselves. Nothing is automated, because
@@ -73,6 +74,8 @@ export default function WhatsAppPanel() {
   const [queuing, setQueuing] = useState<string | null>(null);
   const [queued, setQueued] = useState<Set<string>>(new Set());
   const [msg, setMsg] = useState<string | null>(null);
+  // New leads to write to, or chats already started (titled by number).
+  const [view, setView] = useState<"new" | "sent">("new");
 
   const load = useCallback(async (f: string) => {
     try {
@@ -117,9 +120,9 @@ export default function WhatsAppPanel() {
   // logged-in session and bounced back — which is why the link appeared to
   // fail and a fresh page loaded every time. Same origin as the tab we opened
   // means WhatsApp Web handles it internally and just switches chat.
-  const linkFor = (l: WhatsAppLead) =>
-    `https://web.whatsapp.com/send?phone=${l.number}` +
-    `&text=${encodeURIComponent(draft)}&type=phone_number&app_absent=0`;
+  const webLink = (number: string, text: string) =>
+    `https://web.whatsapp.com/send?phone=${number}` +
+    `&text=${encodeURIComponent(text)}&type=phone_number&app_absent=0`;
 
   // The desktop app is a single window that switches chats in place, so it
   // never stacks tabs. A browser CANNOT reuse a WhatsApp Web tab the user
@@ -140,8 +143,8 @@ export default function WhatsAppPanel() {
     setMsg("WhatsApp Web linked. Leave that tab open and every message will reuse it.");
   };
 
-  const desktopLink = (l: WhatsAppLead) =>
-    `whatsapp://send?phone=${l.number}&text=${encodeURIComponent(draft)}`;
+  const desktopLink = (number: string, text: string) =>
+    `whatsapp://send?phone=${number}&text=${encodeURIComponent(text)}`;
 
   const sendToCalls = async (l: api.WhatsAppLead) => {
     setQueuing(l.id);
@@ -155,18 +158,20 @@ export default function WhatsAppPanel() {
     finally { setQueuing(null); }
   };
 
-  const openWhatsApp = async (l: WhatsAppLead) => {
+  // Shared by the new-lead draft and the conversation replies, so both reuse
+  // the same linked WhatsApp tab.
+  const openChat = (number: string, text: string) => {
     if (useDesktop) {
       // A custom-scheme link cannot report whether the OS handled it, so if
       // the app is not installed the click appears to do nothing at all. Say
       // so explicitly, and point at the toggle rather than leaving the user
       // clicking a dead button.
-      window.location.href = desktopLink(l);
+      window.location.href = desktopLink(number, text);
       setMsg("Opening the WhatsApp app… Nothing happened? Untick “Use WhatsApp app” " +
              "to open in the browser instead.");
       return;
     }
-    const url = draft ? linkFor(l) : link;
+    const url = text ? webLink(number, text) : link;
 
     // A page can only reuse a tab IT opened: window.open(url, name) looks up
     // the name among windows this origin created, so a WhatsApp tab opened by
@@ -213,13 +218,22 @@ export default function WhatsAppPanel() {
     finally { setBusy(null); }
   };
 
+  const openWhatsApp = (l: WhatsAppLead) => openChat(l.number, draft);
+
   const setStatus = async (l: WhatsAppLead, status: string) => {
     setBusy(l.id);
     try {
       await api.updateWhatsAppLead(l.id, { status, message: draft || undefined });
+      if (status === "message_sent" && openId === l.id) {
+        setOpenId(null); setDraft("");
+        setMsg(`✓ ${l.business_name} moved to Sent messages (+${l.number}).`);
+      }
       await load(filter);
     } finally { setBusy(null); }
   };
+
+  const sentCount = ["message_sent", "replied", "interested", "not_interested"]
+    .reduce((n, k) => n + (counts[k] ?? 0), 0);
 
   const saveRemarks = async (l: WhatsAppLead, remarks: string) => {
     setBusy(l.id);
@@ -248,6 +262,35 @@ export default function WhatsAppPanel() {
         </div>
       )}
 
+      <div className="wa-views">
+        <button className={`chip ${view === "new" ? "active" : ""}`} onClick={() => setView("new")}>
+          New leads{counts.not_contacted ? ` (${counts.not_contacted})` : ""}
+        </button>
+        <button className={`chip ${view === "sent" ? "active" : ""}`} onClick={() => setView("sent")}>
+          💬 Sent messages{sentCount ? ` (${sentCount})` : ""}
+        </button>
+      </div>
+
+      {view === "sent" ? (
+        <>
+          <div className="hunt-form" style={{ marginBottom: 6 }}>
+            <span style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center" }}>
+              <button className="btn-mini" type="button" onClick={openWaTab}
+                title="Open WhatsApp Web once from here — every later click reuses this tab">
+                {waOpen ? "✓ WhatsApp tab linked" : "Link WhatsApp tab"}
+              </button>
+              <label className="wa-modetoggle" title="The desktop app switches chats in one window; a browser opens tabs">
+                <input type="checkbox" checked={useDesktop}
+                  onChange={(e) => toggleDesktop(e.target.checked)} />
+                <span>Use WhatsApp app</span>
+              </label>
+            </span>
+          </div>
+          {msg && <div className="pending-msg">{msg}</div>}
+          <WhatsAppConversations openChat={openChat} />
+        </>
+      ) : (
+      <>
       <div className="hunt-form" style={{ marginBottom: 10 }}>
         {STATUSES.map((s) => (
           <button key={s.key} className={`chip ${filter === s.key ? "active" : ""}`}
@@ -425,6 +468,8 @@ export default function WhatsAppPanel() {
             </tbody>
           </table>
         </div>
+      )}
+      </>
       )}
     </div>
   );
