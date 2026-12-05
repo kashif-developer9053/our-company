@@ -44,6 +44,9 @@ from .reply_text import strip_quoted
 from .reply_text import summarise as reply_summary
 from .wa_safety import extract_message as wa_extract_message
 from .wa_safety import message_issues as wa_message_issues
+from .wa_writer import WA_SYSTEM
+from .wa_writer import build_brief as wa_build_brief
+from .wa_writer import quality_issues as wa_quality_issues
 from .suppression import is_suppressed, record_event, suppress as suppress_addr
 from .suppression import stats as suppression_stats
 from .verify_email import verify as verify_address
@@ -1073,67 +1076,8 @@ def edit_draft(draft_id: str, body: EditDraftBody):
 
 
 # ---- WhatsApp outreach (click-to-send, never automated) --------------------
-WA_SYSTEM = (
-    "You write WhatsApp messages for an IT company contacting a local business owner.\n\n"
-    "LENGTH IS THE MOST IMPORTANT RULE: 35 to 55 words, maximum 4 short lines. A business owner "
-    "reads this on a phone between customers. Anything longer is scrolled past and never "
-    "answered. Every sentence must earn its place \u2014 cut any word that is not doing work.\n\n"
-    "THE SHAPE \u2014 four beats, one line each:\n"
-    "1. Greeting plus who you are: 'Salam, I'm <name> from <company>.' Use the greeting a "
-    "business owner in THEIR country expects, in the message's language: Salam in Pakistan "
-    "and the Gulf, Merhaba in Turkey, Olá in Brazil, Hola in Spanish-speaking countries, "
-    "Bonjour in French-speaking ones, Hello in the UK or US. The examples below are "
-    "Pakistani, which is why they say Salam.\n"
-    "2. THE HOOK. One specific, checkable fact about THEIR business, taken from the brief \u2014 "
-    "their rating, their review count, that their site does not open, that they have none. "
-    "This is the whole message. An owner gets ten messages a day that could have been sent to "
-    "anyone; the one that proves somebody actually looked at his business is the one he reads. "
-    "Never open with what you sell.\n"
-    "3. What that costs them, or what changes if it is fixed \u2014 in their own words, never a "
-    "feature name.\n"
-    "4. THE QUESTION from the brief, or a close variant. It must be something only they can "
-    "answer about their own business ('how are patients booking at the moment?'). "
-    "'Can we discuss this?' and 'Worth a quick chat?' ask them to commit to a meeting with a "
-    "stranger, which is easy to ignore; a question about their own day is answered almost "
-    "reflexively, and the answer is the conversation.\n\n"
-    "HARD RULES:\n"
-    "- Pitch ONLY what the brief names. If the brief says stock and orders, never mention their "
-    "website. Telling a business with a good site that its site is poor destroys the message.\n"
-    "- Always name your company and yourself in the first line. They have never heard of you, and "
-    "an unsigned message from an unknown number reads like spam.\n"
-    "- End with our website on its own last line, exactly as given in the brief and nothing else "
-    "on that line. It is the only proof they have that we are a real company.\n"
-    "- Never explain a technical fault, only what it costs them.\n"
-    "- No preamble: skip 'hope you are doing well', 'I wanted to reach out', 'I was browsing'.\n"
-    "- No corporate words: never 'solution', 'streamline', 'digital presence', 'optimise', or "
-    "the bare words ERP or CRM. Say what the system DOES in the owner's own language.\n"
-    "- No flattery as an opener. 'Your business looks great' is what every spammer writes; a "
-    "fact they can check is the opposite of flattery.\n"
-    "- Vary your wording. These messages go out in batches to the same trade in the same city, "
-    "and an owner who has seen the identical sentence from us before stops reading.\n"
-    "- Polite and businesslike, but not stiff. No hype, no ALL CAPS, at most one emoji, no "
-    "prices, no link other than our own website.\n\n"
-    "GOOD \u2014 a clinic with no website (44 words):\n"
-    "Salam, I'm Kashif from Eldian Core.\n"
-    "You have 4.7 stars from 180 reviews, but no website \u2014 so anyone searching for a dentist "
-    "in Islamabad lands on someone else.\n"
-    "We build clinic sites with online appointment booking.\n"
-    "How are patients booking with you at the moment \u2014 mostly by phone?\n"
-    "www.eldiancore.com\n\n"
-    "GOOD \u2014 a furniture maker with a good site, collected for stock and orders (47 words):\n"
-    "Salam, I'm Kashif from Eldian Core.\n"
-    "You take custom orders, which usually means stock and delivery dates are tracked across "
-    "registers and WhatsApp.\n"
-    "We put orders and stock in one place, so you can see where an order is without walking to "
-    "the workshop.\n"
-    "How are you tracking orders right now \u2014 registers?\n"
-    "www.eldiancore.com\n\n"
-    "Notice the second one never mentions a website. Match that length, rhythm and ending.\n\n"
-    "OUTPUT: the finished message and nothing else. Do not restate the task, do not label the "
-    "lines ('Line 1:', 'Greeting'), do not plan out loud, do not count the words afterwards, "
-    "and do not use markdown bullets or asterisks. The next thing you write is read by the "
-    "business owner exactly as typed."
-)
+# The first-message prompt, strategy and quality check live in wa_writer.py,
+# kept apart from the email writer and from conversation replies.
 
 
 @router.get("/whatsapp/leads")
@@ -1256,87 +1200,70 @@ async def whatsapp_message(body: WaMessageBody):
 
     profile = company_profile.get_profile()
     niche = lead.get("niche", "")
-    audience = niche_audience_for(niche)
-    # The pitch comes from WHY the lead was collected. A business collected for
-    # a CRM must not be told its H1 tag is missing: that was the single biggest
-    # reason messages read as obviously automated. Older leads have no stored
-    # purposes, so they are diagnosed on the spot rather than skipped.
+    # Older leads have no stored purposes, so they are diagnosed on the spot.
     purposes = lead.get("purposes") or diagnose_purposes(lead)
-    pitch = purpose_brief(purposes, lead)
-    if pitch:
-        angle, systems = "", []
-    else:
-        # Nothing we can honestly diagnose. Fall back to the generic angle
-        # rather than send nothing at all.
-        angle = _angle_for(lead)
-        systems = niche_services_for(niche, limit=4)
-    # The worked example in WA_SYSTEM is English, and the model kept copying
-    # its language along with its shape, so the Roman Urdu instruction has to
-    # be emphatic and show the register it means.
-    # Language comes from where the business actually is. Roman Urdu was being
-    # offered for every lead, including clinics in Jubail and Mexico.
-    lang = f"LANGUAGE: {language_instruction(body.language)}"
-    # The country decides the greeting, and many leads have no city recorded:
-    # a Brazilian lead with no city was greeted "Salam" because the writer
-    # had nothing to tell it where the business was.
+    # Language comes from where the business actually is, and the country also
+    # decides the greeting: many leads have no city recorded.
     country = (lead.get("country") or "").strip() or country_for(
         "", lead.get("city", ""), lead.get("phone", "")).title()
     where_lead = ", ".join(x for x in (lead.get("city", ""), country) if x) or "their area"
-    if body.language != "english":
-        # The worked example further down is English; without this the model
-        # copies its language along with its shape.
-        lang += ("\nThe worked example below is in English ONLY to show the LENGTH and "
-                 "SHAPE. Your output must be in the language named above.")
-    prompt = (
-        f"{lang}\n\n"
-        f"INTRODUCE YOURSELF AS: {profile.get('sender_name','')} from "
-        f"{profile.get('company_name','')} — this goes in the FIRST line, every time.\n\n"
-        f"WHO YOU ARE WRITING TO: {lead.get('business_name')} — {niche} in {where_lead}\n"
-        f"WHO THEY WANT TO REACH: {audience}\n\n"
-        + (f"{pitch}\n\n" if pitch else
-           f"WHAT YOU FOUND (say the consequence in ONE plain clause, never the technical "
-           f"detail):\n{angle}\n\n"
-           f"MENTION ONE OR TWO OF THESE, in the owner's own words:\n- " + "\n- ".join(systems) + "\n\n") +
-        f"END WITH THIS WEBSITE on its own final line, exactly as written and nothing "
-        f"else on that line: {profile.get('website','')}\n\n"
-        f"Write the WhatsApp message only — no preamble, no quotes around it. "
-        f"Remember: 35-55 words, your name and company in line one, the website on the last."
-    )
-    res = await agent_task("agent3", prompt, max_tokens=400, purpose="whatsapp",
-                           draft_instructions=WA_SYSTEM)
-    if not res["ok"]:
-        return {"ok": False, "error": res["error"]}
+    lang = (f"LANGUAGE: {language_instruction(body.language)}\n"
+            "Use the greeting a business owner in their country expects, in this language.")
+    recent = _recent_wa_messages(body.lead_id)
+    website = profile.get("website", "")
+    prompt, strategy = wa_build_brief(
+        lead, purposes=purposes, services=niche_services_for(niche, limit=3),
+        audience=niche_audience_for(niche), where=where_lead,
+        sender=profile.get("sender_name", ""), company=profile.get("company_name", ""),
+        website=website, language_line=lang, recent=recent)
 
-    # The email path has always had a send-safety gate; this one had none and
-    # stored whatever came back — including a generation that was the model's
-    # own plan, complete with "Line 1: Greeting" and a word count. Recover the
-    # real message where it is embedded in the plan, and regenerate when it
-    # is not.
-    message = wa_extract_message(res["text"])
-    issues = wa_message_issues(message)
-    if issues:
-        log.warning("WhatsApp draft rejected for %s: %s",
+    # Write, then check twice: the original safety gate (planning, placeholders,
+    # length) and the naturalness check (advert words, pressure, invented
+    # losses or numbers, a copy of a recent message). Anything that fails is
+    # rewritten with the reasons, up to three attempts in all.
+    message, issues = "", []
+    for attempt in range(3):
+        ask = prompt if not issues else (
+            prompt + "\n\nYOUR PREVIOUS ATTEMPT WAS REJECTED: " + "; ".join(issues)
+            + ". Write it again so none of this applies. Output ONLY the message the "
+            "business owner will read.")
+        res = await agent_task("agent3", ask, max_tokens=400,
+                               purpose="whatsapp" if attempt == 0 else "whatsapp_retry",
+                               draft_instructions=WA_SYSTEM)
+        if not res["ok"]:
+            return {"ok": False, "error": res["error"]}
+        # The model sometimes returns its own plan with the message inside it;
+        # recover the message where it can be found.
+        message = wa_extract_message(res["text"])
+        issues = wa_message_issues(message) or wa_quality_issues(
+            message, lead, strategy=strategy, website=website, recent=recent)
+        if not issues:
+            break
+        log.warning("WhatsApp draft %d rejected for %s: %s", attempt + 1,
                     lead.get("business_name", ""), "; ".join(issues))
-        retry = await agent_task(
-            "agent3",
-            prompt + ("\n\nYour previous attempt was rejected: "
-                      f"{'; '.join(issues)}. Output ONLY the finished message the business "
-                      f"owner will read. No plan, no line labels, no word count, no markdown "
-                      f"bullets — just the message itself."),
-            max_tokens=400, purpose="whatsapp_retry", draft_instructions=WA_SYSTEM)
-        if not retry["ok"]:
-            return {"ok": False, "error": retry["error"]}
-        message = wa_extract_message(retry["text"])
-        issues = wa_message_issues(message)
-        if issues:
-            return {"ok": False,
-                    "error": f"Could not write a clean message ({'; '.join(issues)}). Try again."}
+    if issues:
+        return {"ok": False,
+                "error": f"Could not write a natural message ({'; '.join(issues)}). Try again."}
     _leads().update_one({"id": body.lead_id}, {"$set": {
         "whatsapp.message": message, "whatsapp.updated_at": _now(),
         "whatsapp.status": wa_state(lead).get("status") or "not_contacted",
     }})
     return {"ok": True, "lead_id": body.lead_id, "number": number,
-            "message": message, "link": wa_link(number, message)}
+            "message": message, "link": wa_link(number, message), "strategy": strategy}
+
+
+def _recent_wa_messages(exclude_id: str, limit: int = 6) -> list[str]:
+    """The last few first messages written, so a new one does not copy them."""
+    try:
+        rows = (_leads().find({"whatsapp.message": {"$nin": ["", None]},
+                               "id": {"$ne": exclude_id}},
+                              {"_id": 0, "whatsapp.message": 1})
+                .sort("whatsapp.updated_at", -1).limit(limit))
+        return [r["whatsapp"]["message"] for r in rows
+                if isinstance(r.get("whatsapp"), dict) and r["whatsapp"].get("message")]
+    except Exception as e:  # a history lookup must never block writing
+        log.warning("recent WhatsApp messages unavailable: %s", e)
+        return []
 
 
 class WaUpdateBody(BaseModel):
