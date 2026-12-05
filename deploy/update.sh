@@ -21,7 +21,16 @@ cd "$APP_DIR"
 # downloading), and `next build` rebuilt output identical to what was already
 # there. A deploy that slow stops being run, which is its own failure: this
 # one had sat unrun while three fixes waited.
-OLD_REV="$(git rev-parse HEAD)"
+#
+# The "before" revision is the last one this script DEPLOYED, not the current
+# HEAD. Running `git pull && ./deploy/update.sh` used to move HEAD first, so
+# the script saw no change and skipped the frontend build: the backend
+# restarted with new code while the page stayed on the old one.
+DEPLOYED_FILE="$APP_DIR/.git/eldiancore-deployed-rev"
+OLD_REV="$(cat "$DEPLOYED_FILE" 2>/dev/null || true)"
+if [ -z "$OLD_REV" ] || ! git cat-file -e "${OLD_REV}^{commit}" 2>/dev/null; then
+  OLD_REV="$(git rev-parse HEAD)"
+fi
 
 echo "==> Pulling latest code"
 git fetch --all --quiet
@@ -157,4 +166,6 @@ if [ "$FAILED" -ne 0 ]; then
   echo "==> DEPLOY FAILED — see errors above"
   exit 1
 fi
+# Remember what is now live, so the next run compares against it.
+echo "$NEW_REV" > "$DEPLOYED_FILE"
 echo "==> Deploy complete"
