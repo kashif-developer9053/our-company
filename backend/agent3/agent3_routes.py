@@ -1209,7 +1209,7 @@ async def whatsapp_message(body: WaMessageBody):
     where_lead = ", ".join(x for x in (lead.get("city", ""), country) if x) or "their area"
     lang = (f"LANGUAGE: {language_instruction(body.language)}\n"
             "Use the greeting a business owner in their country expects, in this language.")
-    recent = _recent_wa_messages(body.lead_id)
+    recent = await asyncio.to_thread(_recent_wa_messages, body.lead_id)
     website = profile.get("website", "")
     prompt, strategy = wa_build_brief(
         lead, purposes=purposes, services=niche_services_for(niche, limit=3),
@@ -1246,6 +1246,7 @@ async def whatsapp_message(body: WaMessageBody):
                 "error": f"Could not write a natural message ({'; '.join(issues)}). Try again."}
     _leads().update_one({"id": body.lead_id}, {"$set": {
         "whatsapp.message": message, "whatsapp.updated_at": _now(),
+        "whatsapp.language": body.language,
         "whatsapp.status": wa_state(lead).get("status") or "not_contacted",
     }})
     return {"ok": True, "lead_id": body.lead_id, "number": number,
@@ -1293,9 +1294,259 @@ def whatsapp_update(lead_id: str, body: WaUpdateBody):
     if body.message is not None:
         updates["whatsapp.message"] = body.message[:2000]
     _leads().update_one({"id": lead_id}, {"$set": updates})
+    if body.status == "message_sent":
+        # The first message enters the conversation history only now, on an
+        # explicit Mark sent; a draft or a copied message never does.
+        _wa_with_first_message(_leads().find_one({"id": lead_id}, {"_id": 0}))
 
     from .whatsapp import serialize as wa_ser
     return {"ok": True, "lead": wa_ser(_leads().find_one({"id": lead_id}))}
+
+
+# ---- WhatsApp conversations (paste a reply, get a suggested answer) --------
+# Nothing here sends anything. Every route reads and writes ONE lead, by id,
+# and the router's staff login guards them all, like the rest of agent3.
+_WA_SENT_STATUSES = ("message_sent", "replied", "interested", "not_interested")
+
+
+class WaTextBody(BaseModel):
+    text: str = ""
+
+
+def _wa_display_number(lead: dict, number: str) -> str:
+    raw = (lead.get("phone") or "").strip()
+    return raw if raw.startswith("+") else (f"+{number}" if number else raw)
+
+
+def _wa_with_first_message(lead: dict) -> dict:
+    """Record the original outreach as entry #1 once it has been marked sent.
+
+    Leads marked sent before history existed have only `whatsapp.message`;
+    without this the assistant would not know what was said to them.
+    """
+    from . import wa_conversation as C
+    entry = C.first_message_entry(lead)
+    if entry:
+        convo = [entry] + C.history(lead)
+        _leads().update_one({"id": lead["id"]}, {"$set": {"wa_conversation": convo}})
+        lead = {**lead, "wa_conversation": convo}
+    return lead
+
+
+def _wa_conversation_payload(lead: dict, **extra) -> dict:
+    from . import wa_conversation as C
+    from .whatsapp import normalise_number, status_of
+    number = normalise_number(lead.get("phone", ""))
+    return {
+        "ok": True,
+        "lead": {"id": lead.get("id"), "business_name": lead.get("business_name", ""),
+                 "niche": lead.get("niche", ""), "city": lead.get("city", ""),
+                 "country": lead.get("country", ""), "number": number,
+                 "number_display": _wa_display_number(lead, number),
+                 "status": status_of(lead)},
+        "entries": [{k: v for k, v in e.items() if k != "hash"} for e in C.history(lead)],
+        "suggestion": lead.get("wa_suggestion") if isinstance(lead.get("wa_suggestion"), dict)
+        else None,
+        "opted_out": bool(lead.get("wa_opted_out")),
+        **extra,
+    }
+
+
+def _wa_conversation_lead(lead_id: str) -> dict:
+    lead = _leads().find_one({"id": lead_id}, {"_id": 0})
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return _wa_with_first_message(lead)
+
+
+def _wa_save(lead_id: str, updates: dict) -> dict:
+    """Write and read back one lead. Sync: call through asyncio.to_thread."""
+    _leads().update_one({"id": lead_id}, {"$set": updates})
+    return _leads().find_one({"id": lead_id}, {"_id": 0})
+
+
+def _wa_clean_input(text: str) -> str:
+    from . import wa_conversation as C
+    if len(text or "") > C.MAX_INPUT * 2:
+        raise HTTPException(status_code=400, detail=(
+            f"That is too long. Paste one message at a time (up to {C.MAX_INPUT} characters)."))
+    clean = C.clean_text(text)
+    if not clean:
+        raise HTTPException(status_code=400, detail="Paste the customer's message first.")
+    if len(clean) > C.MAX_INPUT:
+        raise HTTPException(status_code=400, detail=(
+            f"That is too long. Paste one message at a time (up to {C.MAX_INPUT} characters)."))
+    return clean
+
+
+async def _wa_suggest(lead: dict, incoming: dict, avoid: str = "") -> tuple[dict | None, str]:
+    """Ask the model; validate. Returns (analysis, error)."""
+    from . import wa_conversation as C
+    from .languages import label_for, languages_for
+
+    profile = await asyncio.to_thread(company_profile.get_profile)
+    hint = ", ".join(label_for(c) for c in languages_for(
+        lead.get("country", ""), lead.get("city", ""), lead.get("phone", "")))
+    prompt = C.build_prompt(lead, profile, incoming, language_hint=hint, avoid=avoid)
+    problem = ""
+    for attempt in range(3):
+        ask = prompt if not problem else (
+            prompt + f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {problem}. Return ONLY the "
+            "JSON object, with every key filled.")
+        res = await agent_task("agent3", ask, max_tokens=900,
+                               purpose="whatsapp_reply" if attempt == 0 else "whatsapp_reply_retry",
+                               draft_instructions=C.CONVO_SYSTEM)
+        if not res.get("ok"):
+            return None, res.get("error") or "The AI is not available right now."
+        try:
+            analysis = C.parse_analysis(res.get("text", ""))
+        except C.BadAnalysis as e:
+            problem = str(e)
+            log.warning("WhatsApp reply analysis rejected for %s: %s",
+                        lead.get("business_name", ""), problem)
+            continue
+        issues = C.reply_issues(analysis["reply"])
+        if not issues:
+            return analysis, ""
+        problem = "the suggested reply " + "; ".join(issues)
+        log.warning("WhatsApp suggested reply rejected for %s: %s",
+                    lead.get("business_name", ""), problem)
+    return None, f"Could not write a good reply ({problem}). Try Regenerate."
+
+
+def _wa_store_suggestion(lead: dict, incoming: dict, analysis: dict) -> dict:
+    from . import wa_conversation as C
+    return {"for_id": incoming["id"], "reply": analysis["reply"],
+            "reply_english": analysis["reply_english"], "language": analysis["language"],
+            "created_at": C.now()}
+
+
+@router.get("/whatsapp/sent")
+@safe_endpoint("agent3")
+def whatsapp_sent(limit: int = 300):
+    """Leads we have messaged, newest activity first, titled by their number."""
+    from . import wa_conversation as C
+    from .whatsapp import normalise_number, status_of
+
+    rows = _leads().find(
+        {"whatsapp.status": {"$in": list(_WA_SENT_STATUSES)}},
+        {"_id": 0, "id": 1, "business_name": 1, "niche": 1, "city": 1, "country": 1,
+         "phone": 1, "whatsapp": 1, "wa_conversation": 1, "wa_suggestion": 1,
+         "wa_opted_out": 1})
+    out = []
+    for lead in rows:
+        if not isinstance(lead.get("whatsapp"), dict):
+            continue
+        entries = C.history(lead)
+        wa = lead["whatsapp"]
+        last = entries[-1] if entries else None
+        number = normalise_number(lead.get("phone", ""))
+        out.append({
+            "id": lead.get("id"), "business_name": lead.get("business_name", ""),
+            "niche": lead.get("niche", ""), "city": lead.get("city", ""),
+            "country": lead.get("country", ""), "number": number,
+            "number_display": _wa_display_number(lead, number),
+            "status": status_of(lead), "sent_at": wa.get("sent_at", ""),
+            "last_at": (last or {}).get("created_at") or wa.get("sent_at") or wa.get("updated_at", ""),
+            "last_text": ((last or {}).get("text") or wa.get("message") or "")[:160],
+            "last_direction": (last or {}).get("direction") or "out",
+            "messages": len(entries) or (1 if wa.get("message") else 0),
+            "has_suggestion": isinstance(lead.get("wa_suggestion"), dict),
+            "opted_out": bool(lead.get("wa_opted_out")),
+        })
+    out.sort(key=lambda x: x["last_at"] or "", reverse=True)
+    return {"ok": True, "leads": out[:max(1, min(limit, 1000))], "total": len(out)}
+
+
+@router.get("/whatsapp/leads/{lead_id}/conversation")
+@safe_endpoint("agent3")
+def whatsapp_conversation(lead_id: str):
+    return _wa_conversation_payload(_wa_conversation_lead(lead_id))
+
+
+@router.post("/whatsapp/leads/{lead_id}/reply/analyze")
+@safe_endpoint("agent3")
+async def whatsapp_reply_analyze(lead_id: str, body: WaTextBody):
+    """Save the customer's pasted message, analyse it, suggest a reply."""
+    from . import wa_conversation as C
+    from .whatsapp import status_of
+
+    # Database work runs off the event loop; the AI call is the only await
+    # that takes real time, and it must not hold every other request.
+    text = _wa_clean_input(body.text)
+    lead = await asyncio.to_thread(_wa_conversation_lead, lead_id)
+    convo = C.history(lead)
+    incoming = C.find_duplicate(lead, "in", text)
+    if incoming is None:
+        incoming = C.new_entry("in", "customer", text)
+        convo = convo + [incoming]
+        # Saved before the AI runs, so an AI failure never loses what they wrote.
+        updates: dict = {"wa_conversation": convo}
+        if isinstance(lead.get("whatsapp"), dict) and status_of(lead) in (
+                "not_contacted", "message_sent"):
+            updates["whatsapp.status"] = "replied"
+            updates["whatsapp.updated_at"] = _now()
+        lead = await asyncio.to_thread(_wa_save, lead_id, updates)
+
+    analysis, error = await _wa_suggest(lead, incoming)
+    if not analysis:
+        return _wa_conversation_payload(lead, ok=False, error=error)
+
+    for e in convo:
+        if e.get("id") == incoming["id"]:
+            e["language"] = analysis["language"]
+            e["english"] = analysis["english"]
+            e["analysis"] = {k: analysis[k] for k in
+                             ("intent", "stage", "next_action", "opted_out")}
+    updates = {"wa_conversation": convo,
+               "wa_suggestion": _wa_store_suggestion(lead, incoming, analysis)}
+    if analysis["opted_out"]:
+        updates["wa_opted_out"] = True
+    fresh = await asyncio.to_thread(_wa_save, lead_id, updates)
+    return _wa_conversation_payload(fresh, analysis=analysis)
+
+
+@router.post("/whatsapp/leads/{lead_id}/reply/regenerate")
+@safe_endpoint("agent3")
+async def whatsapp_reply_regenerate(lead_id: str):
+    """A different suggestion for the customer's latest message."""
+    from . import wa_conversation as C
+
+    lead = await asyncio.to_thread(_wa_conversation_lead, lead_id)
+    incoming = C.latest_incoming(lead)
+    if not incoming:
+        raise HTTPException(status_code=400, detail="There is no customer message to answer yet.")
+    previous = (lead.get("wa_suggestion") or {}).get("reply", "") \
+        if isinstance(lead.get("wa_suggestion"), dict) else ""
+    analysis, error = await _wa_suggest(lead, incoming, avoid=previous)
+    if not analysis:
+        return _wa_conversation_payload(lead, ok=False, error=error)
+    fresh = await asyncio.to_thread(_wa_save, lead_id, {
+        "wa_suggestion": _wa_store_suggestion(lead, incoming, analysis)})
+    return _wa_conversation_payload(fresh, analysis=analysis)
+
+
+@router.post("/whatsapp/leads/{lead_id}/reply/sent")
+@safe_endpoint("agent3")
+def whatsapp_reply_sent(lead_id: str, body: WaTextBody):
+    """The CEO sent this reply on WhatsApp. The only way a reply enters history."""
+    from . import wa_conversation as C
+
+    text = _wa_clean_input(body.text)
+    lead = _wa_conversation_lead(lead_id)
+    if C.find_duplicate(lead, "out", text):
+        return _wa_conversation_payload(lead, duplicate=True)
+    suggestion = lead.get("wa_suggestion") if isinstance(lead.get("wa_suggestion"), dict) else {}
+    unedited = suggestion and C.text_hash(suggestion.get("reply", "")) == C.text_hash(text)
+    entry = C.new_entry("out", "reply", text,
+                        language=suggestion.get("language", "") if suggestion else "",
+                        english=suggestion.get("reply_english", "") if unedited else "")
+    updates: dict = {"wa_conversation": C.history(lead) + [entry], "wa_suggestion": None}
+    if isinstance(lead.get("whatsapp"), dict):
+        updates["whatsapp.updated_at"] = _now()
+    _leads().update_one({"id": lead_id}, {"$set": updates})
+    fresh = _leads().find_one({"id": lead_id}, {"_id": 0})
+    return _wa_conversation_payload(fresh)
 
 
 class ReplyActionBody(BaseModel):
