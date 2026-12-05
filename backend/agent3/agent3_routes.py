@@ -1208,7 +1208,8 @@ async def whatsapp_message(body: WaMessageBody):
         "", lead.get("city", ""), lead.get("phone", "")).title()
     where_lead = ", ".join(x for x in (lead.get("city", ""), country) if x) or "their area"
     lang = (f"LANGUAGE: {language_instruction(body.language)}\n"
-            "Use the greeting a business owner in their country expects, in this language.")
+            "Use the casual everyday greeting people there use when texting, in this "
+            "language (for example Salam, Merhaba, Oi, Hola, Hi).")
     recent = await asyncio.to_thread(_recent_wa_messages, body.lead_id)
     website = profile.get("website", "")
     prompt, strategy = wa_build_brief(
@@ -1236,7 +1237,8 @@ async def whatsapp_message(body: WaMessageBody):
         # recover the message where it can be found.
         message = wa_extract_message(res["text"])
         issues = wa_message_issues(message) or wa_quality_issues(
-            message, lead, strategy=strategy, website=website, recent=recent)
+            message, lead, strategy=strategy, website=website, recent=recent,
+            sender=profile.get("sender_name", ""), company=profile.get("company_name", ""))
         if not issues:
             break
         log.warning("WhatsApp draft %d rejected for %s: %s", attempt + 1,

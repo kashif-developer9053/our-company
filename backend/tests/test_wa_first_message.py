@@ -72,14 +72,33 @@ class BriefTests(unittest.TestCase):
         text, strategy = self.brief(lead(), ["website"])
         self.assertEqual(strategy, "no_website")
         self.assertIn("4.6 stars from 38 reviews", text)
-        self.assertIn("could not find a website", text)
         self.assertIn("LANGUAGE: Turkish", text)
+
+    def test_a_missing_website_is_only_sometimes_the_subject(self):
+        about_site = [("could not find a website" in self.brief(
+            lead(), ["website"], rng=random.Random(i))[0]) for i in range(40)]
+        self.assertTrue(any(about_site))
+        self.assertFalse(all(about_site))
+        # When the message is about the business, the website is kept out.
+        for i, site in enumerate(about_site):
+            if not site:
+                text = self.brief(lead(), ["website"], rng=random.Random(i))[0]
+                self.assertIn("Do not mention their website", text)
+                self.assertNotIn("website for them", text)
+                break
+
+    def test_we_never_introduce_ourselves_or_link(self):
+        for i in range(10):
+            text, _ = self.brief(lead(), ["website"], rng=random.Random(i))
+            self.assertNotIn("Kashif", text)
+            self.assertNotIn("Eldian", text)
+            self.assertNotIn("eldiancore.com", text)
+            self.assertIn("DO NOT introduce yourself", text)
 
     def test_a_good_site_is_never_called_bad(self):
         l = lead(website="http://x.com", site_audit=audit("no_h1"))
         text, strategy = self.brief(l, ["seo"])
         self.assertEqual(strategy, "site_good")
-        self.assertIn("working website", text)
         self.assertNotIn("did not open", text)
         self.assertIn("Do NOT suggest anything is wrong", text)
 
@@ -99,9 +118,11 @@ class BriefTests(unittest.TestCase):
                     .split("OPENING: ")[1].split("\n")[0] for i in range(30)}
         self.assertGreaterEqual(len(openings), 3)
 
-    def test_the_website_link_is_optional(self):
-        text, _ = self.brief(lead(), ["website"])
-        self.assertIn("Leave it out", text)
+    def test_broken_and_dated_sites_keep_their_observation(self):
+        l = lead(website="http://x.com", site_audit=audit("site_unreachable"))
+        self.assertIn("did not open", self.brief(l, ["website"])[0])
+        l = lead(website="http://x.com", site_audit=audit("not_mobile_friendly"))
+        self.assertIn("phone screen", self.brief(l, ["seo"])[0])
 
     def test_recent_messages_are_shown_to_avoid(self):
         text, _ = self.brief(lead(), ["website"], recent=["Merhaba, ben Kashif..."])
@@ -112,13 +133,49 @@ class QualityTests(unittest.TestCase):
 
     def issues(self, text, strategy="no_website", **kw):
         return W.quality_issues(text, kw.pop("lead", lead()), strategy=strategy,
-                                website="www.eldiancore.com", **kw)
+                                website="www.eldiancore.com", sender="Kashif Rehman",
+                                company="Eldian Core", **kw)
 
     def test_a_natural_message_passes(self):
-        ok = ("Merhaba, I'm Kashif from Eldian Core. I saw Yildiz Temizlik has 4.6 stars "
-              "from 38 reviews but I couldn't find a website. How do new customers usually "
-              "find you, mostly by word of mouth?")
-        self.assertEqual(self.issues(ok), [])
+        for ok in ("Merhaba! 38 yorumda 4.6 puan, güzel. Yeni müşteriler size genelde "
+                   "nereden ulaşıyor?",
+                   "Hi Yildiz Temizlik, 4.6 stars from 38 reviews is solid. Do most of your "
+                   "new customers come through word of mouth?"):
+            with self.subTest(ok=ok):
+                self.assertEqual(self.issues(ok), [])
+
+    def test_any_introduction_fails(self):
+        for bad in ("Hi, I'm Kashif. How do customers usually find you these days?",
+                    "Merhaba, ben Kashif Rehman. Müşteriler size nereden ulaşıyor?",
+                    "Hi there, quick question from Eldian Core: how do customers find you?",
+                    "Hi, my name is Ali. How do customers usually reach your shop now?",
+                    "Hi, we are a small team in Lahore. How do customers reach you now?"):
+            with self.subTest(bad=bad):
+                self.assertTrue(any("introduces us" in i for i in self.issues(bad)), bad)
+
+    def test_any_link_fails(self):
+        for bad in ("Hi, how do customers find you? www.eldiancore.com",
+                    "Hi! See eldiancore.com, how do customers usually reach you?",
+                    "Hi, how do customers reach you? Mail me at a@b.com"):
+            with self.subTest(bad=bad):
+                self.assertTrue(any("link" in i for i in self.issues(bad)), bad)
+
+    def test_formal_greetings_fail(self):
+        for bad in ("Dear Sir, how do your customers usually find your cleaning company?",
+                    "Greetings! How do your customers usually find your cleaning company?",
+                    "Hi, I hope you are doing well. How do customers usually find you?"):
+            with self.subTest(bad=bad):
+                self.assertTrue(any("formal" in i for i in self.issues(bad)), bad)
+
+    def test_only_one_question(self):
+        self.assertTrue(any("one question" in i for i in self.issues(
+            "Hi! How do customers find you? And do you take bookings online?")))
+        self.assertTrue(any("one question" in i for i in self.issues(
+            "مرحبا، كيف يجدكم العملاء؟ وهل تستقبلون الحجوزات؟")))
+
+    def test_long_messages_fail(self):
+        long = "Hi there, " + "this is a long message about your business " * 6 + "ok?"
+        self.assertTrue(any("too long" in i for i in self.issues(long)))
 
     def test_advert_language_fails(self):
         for bad in ("We provide innovative solutions for cleaning companies.",
@@ -143,8 +200,8 @@ class QualityTests(unittest.TestCase):
 
     def test_real_numbers_pass(self):
         self.assertEqual([], [i for i in self.issues(
-            "Hi, Kashif from Eldian Core here. You have 38 reviews and 4.6 stars but no "
-            "website I could find. How do most customers reach you?") if "number" in i])
+            "Hi! You have 38 reviews and 4.6 stars but no website I could find. How do "
+            "most customers reach you?") if "number" in i])
 
     def test_money_fails(self):
         self.assertTrue(any("money" in i for i in
@@ -167,9 +224,6 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(any("recently sent" in i for i in
                              self.issues(different, recent=recent)))
 
-    def test_too_many_questions_fail(self):
-        self.assertTrue(any("questions" in i for i in
-                            self.issues("Hi? Do you have a site? Do you want one? When?")))
 
 
 class EndpointTests(unittest.TestCase):
@@ -221,8 +275,8 @@ class EndpointTests(unittest.TestCase):
             self.R.WaMessageBody(lead_id="l1", language="english")))
 
     def test_an_advert_is_rewritten(self):
-        good = ("Hi, Kashif from Eldian Core here. I couldn't find a website for Yildiz "
-                "Temizlik. How do most of your customers reach you at the moment?")
+        good = ("Hi Yildiz Temizlik, 4.6 stars from 38 reviews is a good sign. Out of "
+                "interest, how do most new customers reach you at the moment?")
         res = self.run_with(["We provide innovative solutions to boost your business online "
                              "with a stunning website today, contact us for more details now.",
                              good])
@@ -241,8 +295,8 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn("whatsapp.message", self.saved)
 
     def test_the_old_safety_gate_still_applies(self):
-        good = ("Hi, Kashif from Eldian Core here. I couldn't find a website for Yildiz "
-                "Temizlik. How do most of your customers reach you at the moment?")
+        good = ("Hi Yildiz Temizlik, 4.6 stars from 38 reviews is a good sign. Out of "
+                "interest, how do most new customers reach you at the moment?")
         res = self.run_with(["Line 1: Greeting\nLine 2: hook\n(40 words)", good])
         self.assertTrue(res["ok"], res)
         self.assertEqual(len(self.prompts), 2)
