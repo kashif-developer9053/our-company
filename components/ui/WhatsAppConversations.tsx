@@ -222,14 +222,16 @@ export default function WhatsAppConversations(
                           )}
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             <button className="btn-mini" disabled={!reply.trim()} onClick={copy}>Copy</button>
-                            {l.channel === "instagram" && l.instagram ? (
+                            {/* Reply where the chat is. */}
+                            {l.channel === "instagram" ? (
                               <button className="btn-mini wa-igbtn" disabled={!reply.trim()}
-                                onClick={() => setMsg(copyAndOpenInstagram(l.instagram, reply))}>
-                                📷 Copy &amp; open Instagram →
+                                onClick={() => setMsg(copyAndOpenInstagram(
+                                  l.instagram || "", reply, l.business_name, l.city))}>
+                                📷 Send on Instagram
                               </button>
                             ) : (
                               <button className="btn-mini" disabled={!reply.trim()}
-                                onClick={() => openChat(l.number, reply)}>Open WhatsApp →</button>
+                                onClick={() => openChat(l.number, reply)}>💬 Send on WhatsApp</button>
                             )}
                             <button className="btn-mini" disabled={busy !== null}
                               onClick={() => run("regen", () => api.regenerateWhatsAppReply(l.id))}>

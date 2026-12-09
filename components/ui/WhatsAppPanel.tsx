@@ -256,9 +256,8 @@ export default function WhatsAppPanel() {
   const openWhatsApp = (l: WhatsAppLead) => { setSentVia("whatsapp"); openChat(l.number, draft); };
 
   const openInstagram = (l: WhatsAppLead) => {
-    if (!l.instagram) return;
     setSentVia("instagram");
-    setMsg(copyAndOpenInstagram(l.instagram, draft));
+    setMsg(copyAndOpenInstagram(l.instagram || "", draft, l.business_name, l.city));
   };
 
   const setStatus = async (l: WhatsAppLead, status: string) => {
@@ -453,16 +452,18 @@ export default function WhatsAppPanel() {
                           placeholder={busy === l.id ? "Writing…" : "Message will appear here"} />
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           <button className="btn-mini primary" disabled={!draft}
+                            title={useDesktop ? "Opens the WhatsApp app with the message typed in"
+                                              : "Opens WhatsApp Web with the message typed in"}
                             onClick={() => openWhatsApp(l)}>
-                            {useDesktop ? "Open in WhatsApp app →" : "Open WhatsApp Web →"}
+                            💬 Send on WhatsApp
                           </button>
-                          {l.instagram && (
-                            <button className="btn-mini wa-igbtn" disabled={!draft}
-                              title="Copies the message and opens their Instagram chat. Paste it there and press send."
-                              onClick={() => openInstagram(l)}>
-                              📷 Copy &amp; open Instagram →
-                            </button>
-                          )}
+                          <button className="btn-mini wa-igbtn" disabled={!draft}
+                            title={l.instagram
+                              ? `Copies the message and opens @${l.instagram}. Press Message, paste, send.`
+                              : "Copies the message and searches for their Instagram page"}
+                            onClick={() => openInstagram(l)}>
+                            📷 Send on Instagram
+                          </button>
                           <button className="btn-mini" disabled={busy === l.id}
                             onClick={() => prepare(l)}>Rewrite</button>
                           <button className="btn-mini" onClick={() => setStatus(l, "message_sent")}>
