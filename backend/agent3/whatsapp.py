@@ -219,6 +219,43 @@ def status_of(lead: dict) -> str:
     return wa_state(lead).get("status") or "not_contacted"
 
 
+# Instagram paths that are not a profile: a post, a reel, a hashtag page…
+_IG_NOT_PROFILES = {"p", "reel", "reels", "explore", "stories", "accounts", "direct",
+                    "tv", "about", "legal", "developer", "web", "s", "share", "tags"}
+_IG_URL = re.compile(r"^(?:https?://)?(?:[a-z]+\.)?instagram\.com/([A-Za-z0-9._]{1,30})/?(?:[?#].*)?$",
+                     re.I)
+
+
+def instagram_handle(lead: dict) -> str:
+    """The business's Instagram username, or "" when we have no profile.
+
+    Comes from `social_url` (a lead whose only "site" was an Instagram page, or
+    one the social miner found) or from the profiles the website crawler saw
+    linked on their own site. Only a real profile link counts: a link to one
+    post or reel is not somewhere to send a message.
+    """
+    candidates: list[str] = []
+    if lead.get("social_url"):
+        candidates.append(str(lead["social_url"]))
+    profiles = lead.get("social_profiles")
+    if isinstance(profiles, dict):
+        ig = profiles.get("instagram") or []
+        candidates.extend(str(u) for u in (ig if isinstance(ig, list) else [ig]))
+    for url in candidates:
+        m = _IG_URL.match(url.strip())
+        if not m:
+            continue
+        handle = m.group(1).strip(".")
+        if handle and handle.lower() not in _IG_NOT_PROFILES:
+            return handle
+    return ""
+
+
+def wa_channel(lead: dict) -> str:
+    """Where the first message went: "whatsapp" (default) or "instagram"."""
+    return "instagram" if wa_state(lead).get("channel") == "instagram" else "whatsapp"
+
+
 def serialize(lead: dict) -> dict:
     """The WhatsApp view of a lead, for the CRM's WhatsApp tab."""
     raw = lead.get("phone") or ""
@@ -272,6 +309,10 @@ def serialize(lead: dict) -> dict:
         # they press send.
         "source": _source_label(lead),
         "source_url": (lead.get("social_url") or lead.get("website") or ""),
+        # Their Instagram username, when we have their profile, so the same
+        # message can be pasted into an Instagram chat instead.
+        "instagram": instagram_handle(lead),
+        "channel": wa_channel(lead),
         "collected_at": str(lead.get("created_at") or "")[:10],
         "created_at": lead.get("created_at", ""),
     }

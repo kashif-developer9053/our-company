@@ -1097,7 +1097,7 @@ def whatsapp_leads(status: str = "all", only_usable: bool = True, limit: int = 3
         "whatsapp": 1, "collection_reason": 1, "opportunity_score": 1,
         "created_at": 1, "appears_no_website": 1, "site_audit.findings.code": 1,
         "country": 1, "source": 1, "discovery_source": 1, "social_url": 1,
-        "website": 1,
+        "website": 1, "social_profiles.instagram": 1,
         # What we are selling them. The desk shows this instead of the website
         # fault, so it has to survive the projection.
         "purposes": 1,
@@ -1167,6 +1167,8 @@ class WaMessageBody(BaseModel):
     # A code from agent3/languages.py (english, turkish, portuguese_br, …);
     # an unknown code falls back to English.
     language: str = "english"
+    # "instagram" when the message will be pasted into an Instagram chat.
+    channel: str = "whatsapp"
 
 
 class WaVerifyBody(BaseModel):
@@ -1210,6 +1212,9 @@ async def whatsapp_message(body: WaMessageBody):
     lang = (f"LANGUAGE: {language_instruction(body.language)}\n"
             "Use the casual everyday greeting people there use when texting, in this "
             "language (for example Salam, Merhaba, Oi, Hola, Hi).")
+    if body.channel == "instagram":
+        lang += ("\nCHANNEL: this goes in an Instagram direct message to their business "
+                 "page, not WhatsApp. Same rules, same style.")
     recent = await asyncio.to_thread(_recent_wa_messages, body.lead_id)
     website = profile.get("website", "")
     prompt, strategy = wa_build_brief(
@@ -1273,6 +1278,8 @@ class WaUpdateBody(BaseModel):
     status: str | None = None
     remarks: str | None = None
     message: str | None = None
+    # Where it was sent: "whatsapp" or "instagram". Only kept with message_sent.
+    channel: str | None = None
 
 
 @router.put("/whatsapp/leads/{lead_id}")
@@ -1291,6 +1298,8 @@ def whatsapp_update(lead_id: str, body: WaUpdateBody):
         updates["whatsapp.status"] = body.status
         if body.status == "message_sent" and not wa_state(lead).get("sent_at"):
             updates["whatsapp.sent_at"] = _now()
+        if body.status == "message_sent" and body.channel in ("whatsapp", "instagram"):
+            updates["whatsapp.channel"] = body.channel
     if body.remarks is not None:
         updates["whatsapp.remarks"] = body.remarks[:500]
     if body.message is not None:
@@ -1337,7 +1346,7 @@ def _wa_with_first_message(lead: dict) -> dict:
 
 def _wa_conversation_payload(lead: dict, **extra) -> dict:
     from . import wa_conversation as C
-    from .whatsapp import normalise_number, status_of
+    from .whatsapp import instagram_handle, normalise_number, status_of, wa_channel
     number = normalise_number(lead.get("phone", ""))
     return {
         "ok": True,
@@ -1345,7 +1354,8 @@ def _wa_conversation_payload(lead: dict, **extra) -> dict:
                  "niche": lead.get("niche", ""), "city": lead.get("city", ""),
                  "country": lead.get("country", ""), "number": number,
                  "number_display": _wa_display_number(lead, number),
-                 "status": status_of(lead)},
+                 "status": status_of(lead), "instagram": instagram_handle(lead),
+                 "channel": wa_channel(lead)},
         "entries": [{k: v for k, v in e.items() if k != "hash"} for e in C.history(lead)],
         "suggestion": lead.get("wa_suggestion") if isinstance(lead.get("wa_suggestion"), dict)
         else None,
@@ -1428,13 +1438,13 @@ def _wa_store_suggestion(lead: dict, incoming: dict, analysis: dict) -> dict:
 def whatsapp_sent(limit: int = 300):
     """Leads we have messaged, newest activity first, titled by their number."""
     from . import wa_conversation as C
-    from .whatsapp import normalise_number, status_of
+    from .whatsapp import instagram_handle, normalise_number, status_of, wa_channel
 
     rows = _leads().find(
         {"whatsapp.status": {"$in": list(_WA_SENT_STATUSES)}},
         {"_id": 0, "id": 1, "business_name": 1, "niche": 1, "city": 1, "country": 1,
          "phone": 1, "whatsapp": 1, "wa_conversation": 1, "wa_suggestion": 1,
-         "wa_opted_out": 1})
+         "wa_opted_out": 1, "social_url": 1, "social_profiles.instagram": 1})
     out = []
     for lead in rows:
         if not isinstance(lead.get("whatsapp"), dict):
@@ -1449,6 +1459,7 @@ def whatsapp_sent(limit: int = 300):
             "country": lead.get("country", ""), "number": number,
             "number_display": _wa_display_number(lead, number),
             "status": status_of(lead), "sent_at": wa.get("sent_at", ""),
+            "instagram": instagram_handle(lead), "channel": wa_channel(lead),
             "last_at": (last or {}).get("created_at") or wa.get("sent_at") or wa.get("updated_at", ""),
             "last_text": ((last or {}).get("text") or wa.get("message") or "")[:160],
             "last_direction": (last or {}).get("direction") or "out",

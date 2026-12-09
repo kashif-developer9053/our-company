@@ -480,6 +480,9 @@ export interface WhatsAppLead {
   source?: string;
   source_url?: string;
   collected_at?: string;
+  // Their Instagram username ("" when unknown), and where the first message went.
+  instagram?: string;
+  channel?: "whatsapp" | "instagram";
   id: string; business_name: string; niche: string; city: string;
   phone_raw: string; number: string; usable: boolean;
   status: "not_contacted" | "message_sent" | "replied" | "interested" | "not_interested" | "invalid_number";
@@ -507,10 +510,12 @@ export const verifyWhatsAppNumbers = (body: { limit?: number; recheck?: boolean 
         credits_remaining?: number | null; message?: string; error?: string }>(
     "/agent3/whatsapp/verify-numbers", { method: "POST", body: JSON.stringify(body) });
 
-export const writeWhatsAppMessage = (lead_id: string, language = "english") =>
+export const writeWhatsAppMessage = (lead_id: string, language = "english",
+                                     channel: "whatsapp" | "instagram" = "whatsapp") =>
   req<{ ok: boolean; lead_id?: string; number?: string; message?: string; link?: string; error?: string }>(
-    "/agent3/whatsapp/message", { method: "POST", body: JSON.stringify({ lead_id, language }) });
-export const updateWhatsAppLead = (id: string, body: { status?: string; remarks?: string; message?: string }) =>
+    "/agent3/whatsapp/message", { method: "POST", body: JSON.stringify({ lead_id, language, channel }) });
+export const updateWhatsAppLead = (id: string, body: { status?: string; remarks?: string; message?: string;
+                                                       channel?: "whatsapp" | "instagram" }) =>
   req<{ ok: boolean; lead: WhatsAppLead }>(`/agent3/whatsapp/leads/${id}`, { method: "PUT", body: JSON.stringify(body) });
 
 // ---- WhatsApp conversations (paste a reply, get a suggested answer) -------
@@ -520,6 +525,7 @@ export interface WaSentLead {
   number: string; number_display: string; status: WhatsAppLead["status"];
   sent_at: string; last_at: string; last_text: string; last_direction: "in" | "out";
   messages: number; has_suggestion: boolean; opted_out: boolean;
+  instagram: string; channel: "whatsapp" | "instagram";
 }
 export interface WaAnalysis {
   language: string; english: string; intent: string; stage: string;
@@ -533,7 +539,8 @@ export interface WaEntry {
 export interface WaConversation {
   ok: boolean; error?: string; duplicate?: boolean;
   lead: { id: string; business_name: string; niche: string; city: string; country: string;
-          number: string; number_display: string; status: string };
+          number: string; number_display: string; status: string;
+          instagram: string; channel: "whatsapp" | "instagram" };
   entries: WaEntry[];
   suggestion: { for_id: string; reply: string; reply_english: string; language: string;
                 created_at: string } | null;

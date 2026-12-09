@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "@/lib/api";
 import type { WaConversation, WaSentLead } from "@/lib/api";
+import { copyAndOpenInstagram, instagramProfileUrl } from "@/lib/instagram";
 
 // Sent messages: every lead we have messaged, titled by its number so it can
 // be matched against the chat list in WhatsApp. Click one to see the
@@ -80,7 +81,7 @@ export default function WhatsAppConversations(
   };
 
   const copy = async () => {
-    try { await navigator.clipboard.writeText(reply); setMsg("✓ Copied. Paste it in WhatsApp."); }
+    try { await navigator.clipboard.writeText(reply); setMsg("✓ Copied. Paste it in the chat."); }
     catch { setMsg("⚠ Could not copy — select the text and copy it by hand."); }
   };
 
@@ -94,7 +95,7 @@ export default function WhatsAppConversations(
 
   const q = search.trim().toLowerCase();
   const shown = q
-    ? leads.filter((l) => (l.number + l.number_display + l.business_name + l.city)
+    ? leads.filter((l) => (l.number + l.number_display + l.business_name + l.city + (l.instagram || ""))
         .toLowerCase().replace(/[\s+-]/g, "").includes(q.replace(/[\s+-]/g, "")))
     : leads;
 
@@ -105,7 +106,7 @@ export default function WhatsAppConversations(
     <div>
       <div className="wa-filters">
         <input className="af-input" value={search} onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search number or business…" style={{ minWidth: 240 }} />
+          placeholder="Search number, @instagram or business…" style={{ minWidth: 240 }} />
         <button className="btn-mini" type="button" onClick={loadList}>Refresh</button>
         <span className="muted small" style={{ marginLeft: "auto" }}>
           {shown.length} chat{shown.length === 1 ? "" : "s"} · latest first
@@ -125,8 +126,11 @@ export default function WhatsAppConversations(
             <div key={l.id} className={`wa-sentcard${openId === l.id ? " open" : ""}`}>
               <button type="button" className="wa-senthead" onClick={() => open(l.id)}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="wa-number">{l.number_display}</div>
+                  <div className="wa-number">
+                    {l.channel === "instagram" && l.instagram ? `📷 @${l.instagram}` : l.number_display}
+                  </div>
                   <div className="wa-sentmeta">
+                    {l.channel === "instagram" ? `Instagram · ${l.number_display} · ` : ""}
                     {l.business_name}{l.city ? ` · ${l.city}` : ""} · {l.messages} message
                     {l.messages === 1 ? "" : "s"} · {when(l.last_at)}
                   </div>
@@ -148,6 +152,13 @@ export default function WhatsAppConversations(
                   {busy === "load" && <p className="muted small">Loading conversation…</p>}
                   {convo && convo.lead.id === l.id && (
                     <>
+                      {l.instagram && (
+                        <div className="wa-ig">
+                          <a href={instagramProfileUrl(l.instagram)} target="_blank" rel="noreferrer">
+                            📷 @{l.instagram} on Instagram ↗
+                          </a>
+                        </div>
+                      )}
                       <div className="wa-thread">
                         {convo.entries.length === 0 && (
                           <p className="muted small">No messages recorded yet.</p>
@@ -211,8 +222,15 @@ export default function WhatsAppConversations(
                           )}
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             <button className="btn-mini" disabled={!reply.trim()} onClick={copy}>Copy</button>
-                            <button className="btn-mini" disabled={!reply.trim()}
-                              onClick={() => openChat(l.number, reply)}>Open WhatsApp →</button>
+                            {l.channel === "instagram" && l.instagram ? (
+                              <button className="btn-mini wa-igbtn" disabled={!reply.trim()}
+                                onClick={() => setMsg(copyAndOpenInstagram(l.instagram, reply))}>
+                                📷 Copy &amp; open Instagram →
+                              </button>
+                            ) : (
+                              <button className="btn-mini" disabled={!reply.trim()}
+                                onClick={() => openChat(l.number, reply)}>Open WhatsApp →</button>
+                            )}
                             <button className="btn-mini" disabled={busy !== null}
                               onClick={() => run("regen", () => api.regenerateWhatsAppReply(l.id))}>
                               {busy === "regen" ? "Writing…" : "Regenerate"}

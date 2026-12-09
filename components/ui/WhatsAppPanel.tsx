@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/lib/api";
 import type { WhatsAppLead } from "@/lib/api";
 import WhatsAppConversations from "./WhatsAppConversations";
+import { copyAndOpenInstagram, instagramProfileUrl } from "@/lib/instagram";
 
 // WhatsApp outreach desk. The app WRITES the message and opens WhatsApp with it
 // pre-typed — the CEO presses send themselves. Nothing is automated, because
@@ -76,6 +77,10 @@ export default function WhatsAppPanel() {
   const [msg, setMsg] = useState<string | null>(null);
   // New leads to write to, or chats already started (titled by number).
   const [view, setView] = useState<"new" | "sent">("new");
+  // Where the open draft was last opened, so Mark sent records the right
+  // channel. Instagram is manual too: copy, open their chat, paste, send.
+  const [sentVia, setSentVia] = useState<"whatsapp" | "instagram">("whatsapp");
+  const [igOnly, setIgOnly] = useState(false);
 
   const load = useCallback(async (f: string) => {
     try {
@@ -105,9 +110,14 @@ export default function WhatsAppPanel() {
     const useLang = language ?? rowLang[l.id]
       ?? l.languages?.[0]?.code ?? "english";
     setRowLang((m) => ({ ...m, [l.id]: useLang }));
+    // Write for Instagram when that is where it is going: after "Open
+    // Instagram" on this draft, or when the number has no WhatsApp at all.
+    const channel = l.instagram && ((openId === l.id && sentVia === "instagram")
+      || l.has_whatsapp === "no") ? "instagram" : "whatsapp";
+    setSentVia(channel);
     setBusy(l.id); setMsg(null); setOpenId(l.id); setDraft(""); setLink("");
     try {
-      const r = await api.writeWhatsAppMessage(l.id, useLang);
+      const r = await api.writeWhatsAppMessage(l.id, useLang, channel);
       if (!r.ok) { setMsg(`⚠ ${r.error}`); return; }
       setDraft(r.message || ""); setLink(r.link || "");
     } catch (e) { setMsg(`⚠ ${(e as Error).message}`); }
@@ -218,19 +228,31 @@ export default function WhatsAppPanel() {
     finally { setBusy(null); }
   };
 
-  const openWhatsApp = (l: WhatsAppLead) => openChat(l.number, draft);
+  const openWhatsApp = (l: WhatsAppLead) => { setSentVia("whatsapp"); openChat(l.number, draft); };
+
+  const openInstagram = (l: WhatsAppLead) => {
+    if (!l.instagram) return;
+    setSentVia("instagram");
+    setMsg(copyAndOpenInstagram(l.instagram, draft));
+  };
 
   const setStatus = async (l: WhatsAppLead, status: string) => {
     setBusy(l.id);
     try {
-      await api.updateWhatsAppLead(l.id, { status, message: draft || undefined });
+      const ig = status === "message_sent" && openId === l.id && sentVia === "instagram";
+      await api.updateWhatsAppLead(l.id, {
+        status, message: draft || undefined,
+        channel: status === "message_sent" ? (ig ? "instagram" : "whatsapp") : undefined,
+      });
       if (status === "message_sent" && openId === l.id) {
         setOpenId(null); setDraft("");
-        setMsg(`✓ ${l.business_name} moved to Sent messages (+${l.number}).`);
+        setMsg(`✓ ${l.business_name} moved to Sent messages (${ig ? "📷 @" + l.instagram : "+" + l.number}).`);
       }
       await load(filter);
     } finally { setBusy(null); }
   };
+
+  const shown = igOnly ? leads.filter((l) => l.instagram) : leads;
 
   const sentCount = ["message_sent", "replied", "interested", "not_interested"]
     .reduce((n, k) => n + (counts[k] ?? 0), 0);
@@ -332,20 +354,27 @@ export default function WhatsAppPanel() {
             Clear filters
           </button>
         )}
+        <button className={`chip ${igOnly ? "active" : ""}`} type="button"
+          title="Only leads whose Instagram page we know — you can message them there instead"
+          onClick={() => setIgOnly(!igOnly)}>
+          📷 Has Instagram ({leads.filter((l) => l.instagram).length})
+        </button>
         <button className="btn-mini" type="button" disabled={busy === "verify"}
           title="Check which numbers actually have WhatsApp. Landlines are settled for free."
           onClick={verifyNumbers}>
           {busy === "verify" ? "Checking…" : "Verify numbers"}
         </button>
         <span className="muted small" style={{ marginLeft: "auto" }}>
-          {leads.length} shown · newest first
+          {shown.length} shown · newest first
         </span>
       </div>
 
       {msg && <div className="pending-msg">{msg}</div>}
 
-      {leads.length === 0 ? (
-        <p className="muted small">No WhatsApp-reachable leads in this view.</p>
+      {shown.length === 0 ? (
+        <p className="muted small">
+          {igOnly ? "No leads with an Instagram page in this view." : "No WhatsApp-reachable leads in this view."}
+        </p>
       ) : (
         <div className="table-wrap">
           <table className="leads-table">
@@ -353,7 +382,7 @@ export default function WhatsAppPanel() {
               <tr><th>Business</th><th>Problem</th><th>Number</th><th>WhatsApp</th><th>Status</th><th>Remarks</th><th></th></tr>
             </thead>
             <tbody>
-              {leads.map((l) => (
+              {shown.map((l) => (
                 <tr key={l.id} className={openId === l.id ? "" : undefined}>
                   <td>
                     <span className="lead-name">{l.business_name}</span>
@@ -371,6 +400,12 @@ export default function WhatsAppPanel() {
                         )}
                       </div>
                     )}
+                    {l.instagram && (
+                      <div className="wa-ig">
+                        <a href={instagramProfileUrl(l.instagram)} target="_blank" rel="noreferrer"
+                          title="Open their Instagram page">📷 @{l.instagram}</a>
+                      </div>
+                    )}
                     {l.collection_reason && (
                       <div className="draft-reason" style={{ marginTop: 4 }}>{l.collection_reason.slice(0, 90)}</div>
                     )}
@@ -384,6 +419,13 @@ export default function WhatsAppPanel() {
                             onClick={() => openWhatsApp(l)}>
                             {useDesktop ? "Open in WhatsApp app →" : "Open WhatsApp Web →"}
                           </button>
+                          {l.instagram && (
+                            <button className="btn-mini wa-igbtn" disabled={!draft}
+                              title="Copies the message and opens their Instagram chat. Paste it there and press send."
+                              onClick={() => openInstagram(l)}>
+                              📷 Copy &amp; open Instagram →
+                            </button>
+                          )}
                           <button className="btn-mini" disabled={busy === l.id}
                             onClick={() => prepare(l)}>Rewrite</button>
                           <button className="btn-mini" onClick={() => setStatus(l, "message_sent")}>
