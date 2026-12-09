@@ -9,6 +9,11 @@ export const instagramChatUrl = (handle: string) =>
 export const instagramProfileUrl = (handle: string) =>
   `https://www.instagram.com/${encodeURIComponent(handle)}/`;
 
+// No saved page: a web search limited to Instagram for this business.
+export const instagramSearchUrl = (business: string, city = "") =>
+  `https://www.google.com/search?q=${encodeURIComponent(
+    `site:instagram.com "${business}" ${city}`.trim())}`;
+
 // Copy synchronously first: once the new tab takes focus, the async clipboard
 // API refuses to write ("document is not focused").
 function copyNow(text: string): boolean {

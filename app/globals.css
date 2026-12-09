@@ -1934,3 +1934,5 @@ body {
 .wa-ig a:hover { text-decoration: underline; }
 .btn-mini.wa-igbtn { border-color: #b5528f; color: #f0a6d3; }
 .btn-mini.wa-igbtn:hover:not(:disabled) { background: rgba(181, 82, 143, 0.15); }
+/* A link styled as a small button (the row's Instagram button). */
+a.btn-mini { display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }

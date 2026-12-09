@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/lib/api";
 import type { WhatsAppLead } from "@/lib/api";
 import WhatsAppConversations from "./WhatsAppConversations";
-import { copyAndOpenInstagram, instagramProfileUrl } from "@/lib/instagram";
+import { copyAndOpenInstagram, instagramProfileUrl, instagramSearchUrl } from "@/lib/instagram";
 
 // WhatsApp outreach desk. The app WRITES the message and opens WhatsApp with it
 // pre-typed — the CEO presses send themselves. Nothing is automated, because
@@ -541,6 +541,22 @@ export default function WhatsAppPanel() {
                       {queuing === l.id ? "…"
                         : (l.on_call_list || queued.has(l.id)) ? "✓ On call list" : "📞 Call list"}
                     </button>
+                    {/* Their Instagram page in one click. Without a saved page,
+                        search for it instead; a found page can be messaged by
+                        hand the same way. */}
+                    {l.instagram ? (
+                      <a className="btn-mini wa-igbtn" href={instagramProfileUrl(l.instagram)}
+                        target="eldiancore_instagram" rel="noreferrer"
+                        title={`Open @${l.instagram} on Instagram`}>
+                        📷 Instagram
+                      </a>
+                    ) : (
+                      <a className="btn-mini" href={instagramSearchUrl(l.business_name, l.city)}
+                        target="_blank" rel="noreferrer"
+                        title="We have no Instagram page saved for them — search for it">
+                        🔍 Instagram
+                      </a>
+                    )}
                   </td>
                 </tr>
               ))}
