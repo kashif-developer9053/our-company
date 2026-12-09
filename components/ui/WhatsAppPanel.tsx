@@ -81,6 +81,9 @@ export default function WhatsAppPanel() {
   // channel. Instagram is manual too: copy, open their chat, paste, send.
   const [sentVia, setSentVia] = useState<"whatsapp" | "instagram">("whatsapp");
   const [igOnly, setIgOnly] = useState(false);
+  // "Find Instagram": checks older leads' own websites for an Instagram link.
+  const [igScope, setIgScope] = useState<"turkey" | "all">("turkey");
+  const [igJob, setIgJob] = useState<api.FindInstagramStatus | null>(null);
 
   const load = useCallback(async (f: string) => {
     try {
@@ -211,6 +214,28 @@ export default function WhatsAppPanel() {
     setWaOpen(true);
     win.focus();
     setMsg("WhatsApp opened here. Keep this tab open — the next lead reuses it.");
+  };
+
+  // Poll while a search runs; reload the list when it finishes.
+  useEffect(() => {
+    if (!igJob?.running) return;
+    const t = setInterval(async () => {
+      try {
+        const s = await api.getFindInstagramStatus();
+        setIgJob(s);
+        if (!s.running) { setMsg(s.message); load(filter); }
+      } catch { /* keep polling */ }
+    }, 2500);
+    return () => clearInterval(t);
+  }, [igJob?.running, filter, load]);
+
+  const findInstagram = async () => {
+    setMsg(null);
+    try {
+      const s = await api.findInstagram(igScope, 200);
+      setIgJob(s);
+      if (!s.ok) setMsg(`⚠ ${s.error || s.message}`);
+    } catch (e) { setMsg(`⚠ ${(e as Error).message}`); }
   };
 
   const verifyNumbers = async () => {
@@ -358,6 +383,18 @@ export default function WhatsAppPanel() {
           title="Only leads whose Instagram page we know — you can message them there instead"
           onClick={() => setIgOnly(!igOnly)}>
           📷 Has Instagram ({leads.filter((l) => l.instagram).length})
+        </button>
+        <select className="af-input" value={igScope} disabled={!!igJob?.running}
+          title="Which leads to check" onChange={(e) => setIgScope(e.target.value as "turkey" | "all")}>
+          <option value="turkey">Turkish leads (+90)</option>
+          <option value="all">All countries</option>
+        </select>
+        <button className="btn-mini" type="button" disabled={!!igJob?.running}
+          title="Opens each lead's own website (newest first, up to 200) and saves the Instagram page it links to"
+          onClick={findInstagram}>
+          {igJob?.running
+            ? `🔍 Checking ${igJob.checked}/${igJob.total || "…"} · found ${igJob.found}`
+            : "🔍 Find Instagram"}
         </button>
         <button className="btn-mini" type="button" disabled={busy === "verify"}
           title="Check which numbers actually have WhatsApp. Landlines are settled for free."

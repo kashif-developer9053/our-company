@@ -505,6 +505,16 @@ export const getWhatsAppLeads = (
                cities: WaFacet[]; issues: WaFacet[] }>(
     `/agent3/whatsapp/leads?${q.toString()}`);
 };
+// Check older leads' websites for an Instagram link (runs in the background).
+export interface FindInstagramStatus {
+  ok: boolean; error?: string; running: boolean; scope: string; total: number;
+  checked: number; found: number; failed: number; message: string;
+}
+export const findInstagram = (scope: "turkey" | "all", limit = 200) =>
+  req<FindInstagramStatus>("/agent3/whatsapp/find-instagram",
+    { method: "POST", body: JSON.stringify({ scope, limit }) });
+export const getFindInstagramStatus = () =>
+  req<FindInstagramStatus>("/agent3/whatsapp/find-instagram");
 export const verifyWhatsAppNumbers = (body: { limit?: number; recheck?: boolean } = {}) =>
   req<{ ok: boolean; checked?: number; counts?: Record<string, number>;
         credits_remaining?: number | null; message?: string; error?: string }>(

@@ -219,13 +219,6 @@ def status_of(lead: dict) -> str:
     return wa_state(lead).get("status") or "not_contacted"
 
 
-# Instagram paths that are not a profile: a post, a reel, a hashtag page…
-_IG_NOT_PROFILES = {"p", "reel", "reels", "explore", "stories", "accounts", "direct",
-                    "tv", "about", "legal", "developer", "web", "s", "share", "tags"}
-_IG_URL = re.compile(r"^(?:https?://)?(?:[a-z]+\.)?instagram\.com/([A-Za-z0-9._]{1,30})/?(?:[?#].*)?$",
-                     re.I)
-
-
 def instagram_handle(lead: dict) -> str:
     """The business's Instagram username, or "" when we have no profile.
 
@@ -241,12 +234,10 @@ def instagram_handle(lead: dict) -> str:
     if isinstance(profiles, dict):
         ig = profiles.get("instagram") or []
         candidates.extend(str(u) for u in (ig if isinstance(ig, list) else [ig]))
+    from agent1.social_links import handle_from_url
     for url in candidates:
-        m = _IG_URL.match(url.strip())
-        if not m:
-            continue
-        handle = m.group(1).strip(".")
-        if handle and handle.lower() not in _IG_NOT_PROFILES:
+        handle = handle_from_url(url)
+        if handle:
             return handle
     return ""
 

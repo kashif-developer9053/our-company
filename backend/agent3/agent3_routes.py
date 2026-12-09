@@ -1171,6 +1171,30 @@ class WaMessageBody(BaseModel):
     channel: str = "whatsapp"
 
 
+class FindInstagramBody(BaseModel):
+    scope: str = "turkey"     # "turkey" (+90 / Turkey) or "all"
+    limit: int = 200
+
+
+@router.post("/whatsapp/find-instagram")
+@safe_endpoint("agent3")
+async def whatsapp_find_instagram(body: FindInstagramBody):
+    """Check older leads' websites for an Instagram link, in the background."""
+    from . import instagram_finder
+    started, scope, limit = instagram_finder.claim(body.scope, body.limit)
+    if started:
+        instagram_finder.keep(asyncio.create_task(instagram_finder.run(scope, limit)))
+    return {"ok": started, **instagram_finder.status(),
+            **({} if started else {"error": "A search is already running."})}
+
+
+@router.get("/whatsapp/find-instagram")
+@safe_endpoint("agent3")
+def whatsapp_find_instagram_status():
+    from . import instagram_finder
+    return {"ok": True, **instagram_finder.status()}
+
+
 class WaVerifyBody(BaseModel):
     limit: int = 200
     recheck: bool = False

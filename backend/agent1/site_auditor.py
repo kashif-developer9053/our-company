@@ -24,6 +24,8 @@ import httpx
 
 from shared.logger import get_logger
 
+from .social_links import instagram_links
+
 log = get_logger("agent1.site_auditor")
 
 _UA = "Mozilla/5.0 (compatible; AI-Agency-SiteAudit/1.0)"
@@ -341,6 +343,9 @@ async def audit_site(website: str, client: httpx.AsyncClient | None = None) -> d
             findings += _check_conversion(html, url)
             findings += _check_tech_debt(html, headers)
             findings += _check_analytics(html)
+            # Their Instagram, from the links on the page we already have.
+            # Not a finding: it is how we can reach them, kept for outreach.
+            result["instagram"] = instagram_links(html)
             result["ok"] = True
         elif error:
             result["ok"] = True  # the audit itself succeeded: the site is down
@@ -514,6 +519,12 @@ async def audit_leads(leads: list[dict], concurrency: int = 5,
             async with sem:
                 audit = await audit_site(site, client)
             _add_presence_findings(lead, audit)
+            if audit.get("instagram"):
+                profiles = lead.get("social_profiles")
+                profiles = dict(profiles) if isinstance(profiles, dict) else {}
+                profiles["instagram"] = sorted(set(profiles.get("instagram") or [])
+                                               | set(audit["instagram"]))[:5]
+                lead["social_profiles"] = profiles
             lead["site_audit"] = audit
             if set_reason:
                 lead["collection_reason"] = audit["summary"]
