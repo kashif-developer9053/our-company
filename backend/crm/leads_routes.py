@@ -28,6 +28,42 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_SOCIAL_PLATFORMS = {"instagram", "facebook", "tiktok", "linkedin", "twitter", "x",
+                     "youtube", "pinterest", "linktr", "wa", "whatsapp", "fb"}
+
+
+def _social_fields(row: dict) -> dict:
+    """The business's social pages, kept tidy.
+
+    Hunts find Instagram and Facebook pages (the social search, a Maps
+    listing whose "website" is a profile, the links on their own site), but
+    the field list below never included them, so every one was dropped on
+    save: 3,056 leads and not one Instagram page among them. Kept small and
+    plain: one profile URL, and up to five links per platform.
+    """
+    out: dict = {}
+    url = row.get("social_url")
+    if isinstance(url, str) and url.strip().startswith(("http://", "https://")):
+        out["social_url"] = url.strip()[:300]
+        platform = row.get("social_platform")
+        if isinstance(platform, str) and platform.strip().lower() in _SOCIAL_PLATFORMS:
+            out["social_platform"] = platform.strip().lower()
+    profiles = row.get("social_profiles")
+    if isinstance(profiles, dict):
+        kept = {}
+        for platform, urls in profiles.items():
+            if not isinstance(platform, str) or platform.lower() not in _SOCIAL_PLATFORMS:
+                continue
+            urls = urls if isinstance(urls, (list, tuple, set)) else [urls]
+            clean = [u.strip()[:300] for u in urls
+                     if isinstance(u, str) and u.strip().startswith(("http://", "https://"))]
+            if clean:
+                kept[platform.lower()] = sorted(set(clean))[:5]
+        if kept:
+            out["social_profiles"] = kept
+    return out
+
+
 def add_leads(rows: list[dict], source: str = "agent1", last_action: str = "Added by Agent 1 (research)",
               require_reason: bool = True) -> dict:
     """Insert leads into the CRM, skipping duplicates by (business_name + city).
@@ -80,6 +116,7 @@ def add_leads(rows: list[dict], source: str = "agent1", last_action: str = "Adde
             continue
         existing.add((name, city))
         clean = {k: row[k] for k in allowed if k in row and row[k] is not None}
+        clean.update(_social_fields(row))
         clean.setdefault("status", "new")
         lead = {
             "id": f"L-{uuid.uuid4().hex[:6].upper()}",
